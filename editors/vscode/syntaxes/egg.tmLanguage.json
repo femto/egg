@@ -84,7 +84,7 @@
         },
         {
           "name": "storage.type.egg",
-          "match": "\\b(fn|struct|enum|union|error|test)\\b"
+          "match": "\\b(fn|struct|enum|union|distinct|error|test)\\b"
         },
         {
           "name": "keyword.operator.logical.word.egg",

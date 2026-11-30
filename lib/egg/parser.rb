@@ -220,6 +220,7 @@ module Egg
     # const Name = owned struct { ... }
     # const Name = extern struct { ... }: laid out as C lays it out
     # const Name = enum { a, b, c }
+    # const Name = distinct T, distinct T { fn method(...) R { ... } }
     # const name = @import("file.egg")
     # const Name = T, another name for the type T
     # const NAME = 8192, const NAME: i32 = 0: a value (ConstDecl)
@@ -295,6 +296,23 @@ module Egg
         expect_op("}")
         error_here("an enum needs at least one member") if members.empty?
         TypeDecl.new(name.text, :enum, members, [], t.line, t.col)
+      elsif kw?("distinct")
+        t = advance
+        base = parse_type
+        methods = []
+        if op?("{")
+          advance
+          skip_nl
+          until op?("}")
+            error_here("a distinct type has methods only, not #{describe(cur)}") unless kw?("fn")
+            methods << parse_func(name.text)
+            skip_nl
+          end
+          expect_op("}")
+        else
+          end_stmt
+        end
+        TypeDecl.new(name.text, :distinct, base, methods, t.line, t.col)
       elsif at?(:ident) || kw?("fn") || op?("!") || op?("?") || op?("*") || op?("[") || (at?(:builtin) && cur.text == "This")
         t = cur
         target = parse_type

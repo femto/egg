@@ -1,0 +1,41 @@
+// A distinct type mixes with nothing but through @as, and is made from a
+// number type, bool or str.
+// error: E108 @16
+// error: E119 @17
+// error: E103 @32
+// error: E103 @33
+// error: E103 @34
+// error: E103 @35
+// error: E103 @37
+// error: E103 @38
+// error: E103 @39
+const NodeId = distinct u32
+const TypeId = distinct u32
+const Path = distinct str
+const P = struct { x: i64 }
+const Bad = distinct P
+const Loop = distinct Loop
+
+fn count(s: []u8) i64 {
+    return @len(s)
+}
+
+fn take(n: NodeId) NodeId {
+    return n
+}
+
+fn main() i64 {
+    const n: NodeId = 1
+    const t: TypeId = 1
+    const u: u32 = 1
+    const p: Path = "a"
+    _ = n == t
+    _ = n + u
+    _ = take(u)
+    const back: u32 = n
+    _ = back
+    _ = count(p)
+    _ = @as(str, 5)
+    _ = @as(Path, u)
+    return 0
+}

@@ -23,7 +23,7 @@ require "uri"
 
 module Egg
   module LSP
-    # A declared name. kind: :fn, :method, :struct, :enum, :union, :alias,
+    # A declared name. kind: :fn, :method, :struct, :enum, :union, :alias, :distinct,
     # :const, :param, :local or :module (an import: the top of its file).
     # path: the file it is in, nil for the open one.
     Decl = Struct.new(:kind, :name, :line, :col, :detail, :end_line, :end_col, :path)
@@ -181,9 +181,14 @@ module Egg
         (program.types || []).each do |td|
           i = @by_pos["#{td.line}:#{td.col}"]
           name_tok = @tokens[i - 2]
-          alias_toks = td.kind == :alias ? alias_tokens(i) : nil
+          # A distinct type without methods ends with its line, as an alias.
+          one_line = td.kind == :alias || (td.kind == :distinct && td.fns.empty?)
+          alias_toks = one_line ? alias_tokens(i) : nil
           close = alias_toks.nil? ? closing_brace(i) : alias_toks.last
-          what = alias_toks.nil? ? "#{td.owned ? 'owned ' : td.ext ? 'extern ' : ''}#{td.kind}" : alias_text(alias_toks)
+          what = if !alias_toks.nil? then alias_text(alias_toks)
+                 elsif td.kind == :distinct then "distinct #{Egg.type_src(td.members)}"
+                 else "#{td.owned ? 'owned ' : td.ext ? 'extern ' : ''}#{td.kind}"
+                 end
           decl = Decl.new(td.kind, td.name, name_tok.line, name_tok.col,
                           "const #{td.name} = #{what}", close.line, close.col + close.text.length)
           @funcs << [decl, name_tok.line, name_tok.col]
@@ -701,7 +706,7 @@ module Egg
 
     class Server
       # LSP SymbolKind values.
-      SYMBOL_KINDS = { fn: 12, method: 6, struct: 23, union: 23, enum: 10, alias: 11 }.freeze
+      SYMBOL_KINDS = { fn: 12, method: 6, struct: 23, union: 23, enum: 10, alias: 11, distinct: 11 }.freeze
 
       def initialize(input = $stdin, output = $stdout)
         # Content-Length counts bytes, and Windows would change the newlines.

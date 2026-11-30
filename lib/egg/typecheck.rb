@@ -925,7 +925,9 @@ module Egg
     end
 
     def register_members(d, info)
-      if d.kind == :enum
+      if d.kind == :distinct
+        register_distinct(d, info)
+      elsif d.kind == :enum
         names = d.members.map(&:name)
         dup = names.find { |n| names.count(n) > 1 }
         err("E106", "enum member '#{dup}' is listed twice", d.line, d.col) unless dup.nil?
@@ -944,6 +946,28 @@ module Egg
           add_method(d.name, m, {}, d.name)
         end
         set_deinit(d, info) if info.resource
+      end
+    end
+
+    # const Name = distinct T: a new type made from a number type, bool or
+    # str (or another distinct type, which is made from one), with its
+    # operations and its methods. It does not mix with T or any other type.
+    DISTINCT_BASES = (INT_TYPES + FLOAT_TYPES + %w[bool str]).freeze
+
+    def register_distinct(d, info)
+      base = with_env({}, d.name, d.mod) { resolve_type(d.members, d.line, d.col) }
+      b = under(base)
+      if base == d.name || b.nil?
+        err("E119", "distinct type '#{base_name(d.name)}' is made from itself", d.line, d.col)
+        b = "error"
+      elsif b != "error" && !DISTINCT_BASES.include?(b)
+        err("E108", "a distinct type is made from a number type, bool or str, not #{base}", d.line, d.col)
+        b = "error"
+      end
+      info.inner = b
+      d.fns.each do |m|
+        m.owner = d.name
+        add_method(d.name, m, {}, d.name)
       end
     end
 
@@ -1421,9 +1445,9 @@ module Egg
     # its bytes, after its length (8 bytes) inside another key (never
     # padding). Text inside another key is a Buf(u8), which a map can copy.
     def key_error(t, top = true, seen = {})
-      return nil if INT_TYPES.include?(t) || t == "bool"
-      return nil if top && text_type?(t)
-      return "a str inside a map key would point at text the map does not own; make the field a Buf(u8)" if t == "str"
+      return nil if INT_TYPES.include?(under(t)) || under(t) == "bool"
+      return nil if top && (text_type?(t) || str_like?(t))
+      return "a #{t} inside a map key would point at text the map does not own; make the field a Buf(u8)" if str_like?(t)
       return nil if t == "Buf(u8)"
       if FLOAT_TYPES.include?(t)
         return "#{t} cannot be a map key: NaN is not equal to itself and -0.0 is equal to 0.0, so equal keys could hash apart; key by @floatBits(x), the #{t == "f32" ? "u32" : "u64"} of its bits, or by a scaled integer"
@@ -2049,7 +2073,7 @@ module Egg
           check_block(stmt.then_body)
           return
         end
-        expect_type("bool", check_expr(cond), cond)
+        expect_bool(check_expr(cond), cond)
         check_block(then_body)
         case else_body
         in nil then nil
@@ -2057,7 +2081,7 @@ module Egg
         in If then check_stmt(else_body)
         end
       in While[cond:, body:]
-        expect_type("bool", check_expr(cond), cond)
+        expect_bool(check_expr(cond), cond)
         @loop_depth += 1
         check_block(body)
         @loop_depth -= 1
@@ -2449,7 +2473,7 @@ module Egg
     end
 
     def elem_type(t)
-      return "u8" if t == "str"
+      return "u8" if str_like?(t)
       info = @types[t]
       return nil if info.nil?
       return info.elem if %i[array slice buf].include?(info.kind)
@@ -2495,8 +2519,8 @@ module Egg
         writable = mut_slice?(obj)
         t = slice_var?(obj) ? check_expr(obj) : check_lvalue(obj, verb)
         expect_type("i64", check_expr(index), index)
-        if t == "str"
-          err("E105", "cannot #{verb} an element of a str: it is read-only", line, col)
+        if str_like?(t)
+          err("E105", "cannot #{verb} an element of a #{t}: it is read-only", line, col)
         elsif t.start_with?("[]") && !writable
           err("E105", "cannot #{verb} an element of a read-only slice; declare the parameter `inout #{root_name(obj) || 'xs'}: #{t}` and pass &x[lo..hi], or name it with `inout s = &x[lo..hi]`", line, col)
         elsif writable
@@ -2547,8 +2571,8 @@ module Egg
       check_bounds_writes(obj, s.lo, s.hi)
       return(s.ty = "error") if t == "error"
       info = @types[t]
-      if t == "str"
-        err("E105", "cannot lend a mutable slice of a str: it is read-only", s.line, s.col)
+      if str_like?(t)
+        err("E105", "cannot lend a mutable slice of a #{t}: it is read-only", s.line, s.col)
         return(s.ty = "error")
       elsif info.nil? || !%i[array slice buf].include?(info.kind)
         err("E103", "cannot slice a #{t}", s.line, s.col)
@@ -2604,7 +2628,7 @@ module Egg
             slice_var?(place) ? check_expr(place) : check_lvalue(place, "borrow as writable")
           end
       mark_root_used(place)
-      if t != "error" && (!slice_in(t).nil? || t == "str")
+      if t != "error" && (!slice_in(t).nil? || str_like?(t))
         err("E116", "'#{name}' would borrow a #{t}, which already views its data: `const #{name} = #{t == "str" ? "s" : "x[lo..hi]"}`", line, col)
         t = "error"
       elsif t != "error" && (!storable?(t) || t == "module")
@@ -2646,8 +2670,13 @@ module Egg
       in FloatLit[text:, line:, col:]
         t = num_target(expected)
         float_lit(text, float?(t) ? t : "f64", line, col)
-      in BoolLit then "bool"
-      in StrLit then "str"
+      # Where a distinct bool or str is wanted, a literal is one.
+      in BoolLit
+        t = value_target(expected)
+        !t.nil? && under(t) == "bool" ? t : "bool"
+      in StrLit
+        t = value_target(expected)
+        !t.nil? && str_like?(t) ? t : "str"
       in Var[name:, line:, col:]
         info = lookup(name)
         unless info.nil?
@@ -2714,6 +2743,8 @@ module Egg
           end
           t
         else
+          # ! of a distinct bool is that type.
+          return t if t != "error" && distinct?(t) && under(t) == "bool"
           expect_type("bool", t, operand)
           "bool"
         end
@@ -2863,7 +2894,7 @@ module Egg
         check_orelse_fallback(fallback, inner, "orelse", line, col)
         inner
       in IfExpr[cond:, then_expr:, else_expr:, line:, col:]
-        expect_type("bool", check_expr(cond), cond)
+        expect_bool(check_expr(cond), cond)
         # A branch may be a slice (x[lo..hi]): the if then yields one, which
         # views what either branch does, and goes where slices may.
         slice_ok = @slice_ok
@@ -3015,6 +3046,9 @@ module Egg
           err("E103", "'#{op}' needs both sides of one type, found #{lt} and #{rt}; convert one with @as", line, col)
         end
         return int?(lt) ? lt : "error"
+      elsif ORDER_OPS.include?(op) && lt == rt && distinct?(lt) && str_like?(lt)
+        # Two of one distinct str order as text does.
+        return "bool"
       elsif ORDER_OPS.include?(op) && (text?(lt) || text?(rt))
         # Text orders by its bytes, as unsigned, the shorter of two with
         # one start first ("ab" < "abc"), whichever kind each side is.
@@ -3062,6 +3096,8 @@ module Egg
         end
         "bool"
       else # and / or
+        # Of one distinct bool, the result is that type.
+        return lt if lt == rt && distinct?(lt) && under(lt) == "bool"
         expect_type("bool", lt, lhs)
         expect_type("bool", rt, rhs)
         "bool"
@@ -3092,19 +3128,22 @@ module Egg
     end
 
     def int_bits(t)
+      t = under(t)
       t == "usize" ? 64 : t[1..].to_i
     end
 
     def comparable?(t)
-      %w[bool str anyerror].include?(t) || num?(t) || [:enum, :ptr, :fn].include?(@types[t]&.kind)
+      %w[bool str anyerror].include?(under(t)) || num?(t) || [:enum, :ptr, :fn].include?(@types[t]&.kind)
     end
 
+    # Each of these holds for a distinct type when it holds for the type
+    # it is made from, whose operations it has.
     def int?(t)
-      INT_TYPES.include?(t)
+      INT_TYPES.include?(under(t))
     end
 
     def float?(t)
-      FLOAT_TYPES.include?(t)
+      FLOAT_TYPES.include?(under(t))
     end
 
     def num?(t)
@@ -3112,7 +3151,61 @@ module Egg
     end
 
     def signed?(t)
-      int?(t) && t.start_with?("i")
+      int?(t) && under(t).start_with?("i")
+    end
+
+    # The type a distinct type is made from (a number, bool or str); any
+    # other type itself.
+    def under(t)
+      info = t.nil? ? nil : @types[t]
+      !info.nil? && info.kind == :distinct ? info.inner : t
+    end
+    public :under
+
+    def distinct?(t)
+      @types[t]&.kind == :distinct
+    end
+
+    # The expressions whose ty erase_distinct rewrites.
+    TYPED_NODES = [IntLit, FloatLit, BoolLit, StrLit, Var, Unary, Binary, Call, Builtin, Field, Index, SliceExpr,
+                   MethodCall, StructLit, ArrayLit, EnumLit, ErrorLit, AddrOf, Try, Catch, Orelse, IfExpr, TypeExpr,
+                   Deref, NullLit, VarDecl].freeze
+
+    # Once checked, a distinct type is the type it is made from: code
+    # generation sees only that, in the code it emits and in the types
+    # holding one (Buf(NodeId) holds u32s).
+    def erase_distinct
+      found = false
+      @types.each_value { |info| found = true if info.kind == :distinct }
+      return unless found
+      @types.each_value do |info|
+        next if info.kind == :distinct
+        info.inner = under(info.inner) if info.inner.is_a?(String)
+        info.elem = under(info.elem) if info.elem.is_a?(String)
+        (info.fields || []).each { |f| f[1] = under(f[1]) if distinct?(f[1]) }
+      end
+      @concrete.each do |sig|
+        (sig.params || []).each { |p| p[0] = under(p[0]) }
+        sig.ret = under(sig.ret) if sig.ret.is_a?(String)
+        erase_node(sig.func)
+      end
+      @consts.each_value { |c| erase_node(c.lit) }
+    end
+    public :erase_distinct
+
+    def erase_node(n)
+      if n.is_a?(Array)
+        n.each { |x| erase_node(x) }
+      elsif n.is_a?(Struct)
+        n.ty = under(n.ty) if TYPED_NODES.include?(n.class) && n.ty.is_a?(String)
+        n.each_pair { |k, v| erase_node(v) unless k == :info || k == :ty }
+      end
+    end
+
+    # A str, or a distinct type made from one: it indexes, slices and loops
+    # as a str does.
+    def str_like?(t)
+      under(t) == "str"
     end
 
     # The number type a literal should take where `expected` is wanted
@@ -3155,11 +3248,11 @@ module Egg
     # to zero unless it is zero (it is rounded to the nearest value of t).
     def float_lit(text, t, line, col)
       v = text.to_f
-      if v.infinite? || (t == "f32" && v.abs > F32_MAX)
+      if v.infinite? || (under(t) == "f32" && v.abs > F32_MAX)
         err("E003", "float literal #{text} does not fit in #{t}", line, col)
         return "error"
       end
-      if text.split(/[eE]/)[0].match?(/[1-9]/) && (v.zero? || (t == "f32" && v.abs < F32_TINY))
+      if text.split(/[eE]/)[0].match?(/[1-9]/) && (v.zero? || (under(t) == "f32" && v.abs < F32_TINY))
         err("E003", "float literal #{text} is too small for #{t}: it rounds to zero", line, col)
         return "error"
       end
@@ -3169,7 +3262,7 @@ module Egg
     # value: an Integer, or the digits of one above i64 (ints.rb).
     def int_lit(value, t, line, col)
       t ||= "i64"
-      lo, hi = INT_RANGE[t]
+      lo, hi = INT_RANGE[under(t)]
       fits = if value.is_a?(String)
                hi.nil? && !value.start_with?("-")
              else
@@ -3183,7 +3276,7 @@ module Egg
     end
 
     def printable?(t)
-      %w[bool str Addr].include?(t) || num?(t) || @types[t]&.kind == :enum || text?(t)
+      %w[bool str Addr].include?(under(t)) || num?(t) || @types[t]&.kind == :enum || text?(t)
     end
 
     # A Buf(u8): text that can be freed.
@@ -3940,7 +4033,7 @@ module Egg
       check_bounds_writes(obj, lo, hi)
       return "error" if t == "error"
       e.info[:len] = @types[t]&.len
-      return "str" if t == "str"
+      return t if str_like?(t)
       info = @types[t]
       if info.nil? || !%i[array slice buf].include?(info.kind)
         err("E103", "cannot slice a #{t}", line, col)
@@ -3983,7 +4076,7 @@ module Egg
     def can_supply?(t, elem, seen = {})
       return false if seen[t]
       seen[t] = true
-      return elem == "u8" if t == "str"
+      return elem == "u8" if str_like?(t)
       info = @types[t]
       return false if info.nil?
       case info.kind
@@ -4067,7 +4160,7 @@ module Egg
       in SliceExpr[obj:]
         return [] if pointer_slice?(e)
         t = obj.ty
-        through = t == "str" || %i[slice buf].include?(@types[t]&.kind)
+        through = str_like?(t) || %i[slice buf].include?(@types[t]&.kind)
         return "it views an array inside '#{root_name(obj) || 'a value'}' itself, which is a copy that ends with the function; return a slice of what a Buf or slice parameter points to" if ret && !through && !behind_pointer?(obj)
         place_sources(obj, ret)
       in Call | MethodCall
@@ -4102,7 +4195,7 @@ module Egg
     # What an argument lends to a slice result: a slice argument what it
     # views, and any other the variable it is a part of.
     def arg_sources(a, ret)
-      return view_sources(a, ret) if a.ty == "str" || !slice_in(a.ty).nil?
+      return view_sources(a, ret) if str_like?(a.ty) || !slice_in(a.ty).nil?
       return [] if empty_value?(a)
       place_sources(a, ret)
     end
@@ -4152,7 +4245,7 @@ module Egg
     # element, so what its buffers point to is what iter views.
     def element_sources(iter, it)
       return nil if it == "error"
-      s = it == "str" || !slice_in(it).nil? ? view_sources(iter) : place_sources(iter, false)
+      s = str_like?(it) || !slice_in(it).nil? ? view_sources(iter) : place_sources(iter, false)
       s.is_a?(Array) ? s : nil
     end
 
@@ -4933,6 +5026,22 @@ module Egg
         # checked now). Floats round to the nearest value.
         t = type_arg(a)
         x = args[1]
+        if t != "error" && !num?(t) && distinct?(t)
+          # A distinct bool or str from its base, or from one of the same base.
+          xt = check_expr(x, t)
+          if xt != "error" && under(xt) != under(t)
+            err("E103", "@as makes a #{t} from a #{under(t)}, found #{xt}", x.line, x.col)
+            return "error"
+          end
+          return t
+        end
+        if %w[bool str].include?(t)
+          # A distinct bool or str to the type it is made from.
+          xt = check_expr(x)
+          return t if xt == "error" || (distinct?(xt) && under(xt) == t)
+          err("E103", "@as makes a #{t} only from a distinct type made from one, found #{xt}", x.line, x.col)
+          return "error"
+        end
         if t != "error" && !num?(t)
           err("E103", "@as converts between number types, not to #{t}", line, col)
           check_expr(x)
@@ -4951,7 +5060,7 @@ module Egg
       when "len"
         t = slice_expr?(a) ? check_slice_arg(a, nil) : check_expr(a)
         check_borrowed(a, t)
-        if t != "error" && t != "str" && !%i[array slice buf].include?(@types[t]&.kind)
+        if t != "error" && !str_like?(t) && !%i[array slice buf].include?(@types[t]&.kind)
           err("E103", "'@len' needs an array, a slice, a Buf or a str, found #{t}", line, col)
         end
         e.info[:len] = @types[t]&.len
@@ -5216,6 +5325,12 @@ module Egg
         return true if want == got
       end
       false
+    end
+
+    # A condition: a bool, or a distinct type made from one.
+    def expect_bool(got, node)
+      return if under(got) == "bool"
+      expect_type("bool", got, node)
     end
 
     def expect_type(want, got, node)
