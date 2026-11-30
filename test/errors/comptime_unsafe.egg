@@ -1,0 +1,18 @@
+// error: E160 @14
+// comptime code is run by eggc whenever it checks a program: no pointers.
+uses io, alloc
+
+allow unsafe
+
+fn poke(a: Allocator) i64 {
+    const b = a.alloc(4, @as(i64, 0))
+    defer a.free(b)
+    const p = @bufPtr(b)
+    return p.*
+}
+
+const P = comptime poke(@comptimeAllocator())
+
+fn main(io: Io) void {
+    io.print(P)
+}

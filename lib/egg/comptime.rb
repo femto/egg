@@ -11,7 +11,10 @@
 # capability reaches it, and code that would read the clock, random
 # bytes or an address (@intFromPtr), or call C (an extern fn), is
 # refused, so that a build gives the same program each time; maps hash
-# under a fixed key (EGG_HASH_SEED) for the same reason. A panic, an
+# under a fixed key (EGG_HASH_SEED) for the same reason. It must be safe
+# Egg, too: no pointers (the builtins of `allow unsafe`, p.*), since eggc
+# runs it whenever it checks a program (`eggc check`, an editor), and
+# safe Egg can only compute, allocate and panic, not reach the system. A panic, an
 # error from a !T, a float that is not finite, a C compiler that fails
 # or cannot be run, and a program that runs longer than TIMEOUT seconds
 # are compile errors at the comptime expression.
@@ -44,6 +47,10 @@ module Egg
       outside = OUTSIDE.keys.find { |b| gen.builtin_used?(b) }
       what = outside.nil? ? nil : OUTSIDE[outside]
       what = "calls C (#{gen.externs_called.first}, an extern fn)" if what.nil? && !gen.externs_called.empty?
+      unsafe = (TypeChecker::UNSAFE_BUILTINS + ["deref"]).find { |b| gen.builtin_used?(b) }
+      if what.nil? && !unsafe.nil?
+        return [diag(exprs[0], "comptime code uses pointers (#{unsafe == 'deref' ? 'p.*' : "@#{unsafe}"}), which it may not: eggc runs it whenever it checks the program, so it must be safe Egg")]
+      end
       return [diag(exprs[0], "comptime code #{what}, which would make each build different")] unless what.nil?
       out, failure = run(c, Egg.links(@program, gen.uses_net?, gen.uses_threads?, gen.uses_random?))
       return [diag(exprs[0], failure)] unless failure.nil?

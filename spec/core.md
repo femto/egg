@@ -1880,7 +1880,10 @@ is a `!T`, its value is the T, and an error is a compile error (so
 float that is not finite, comptime code that runs longer than 10
 seconds, and code that reads the clock, random bytes or an address
 (`@intFromPtr`) or calls an `extern fn`, which would make each build of
-the program different (all E160). Maps hash under a fixed key there, for
+the program different, and code that uses pointers (the builtins of
+`allow unsafe`, `p.*`): eggc runs comptime code whenever it checks a
+program, in an editor too, so it must be safe Egg, which can compute,
+allocate and panic but not reach the system (all E160). Maps hash under a fixed key there, for
 the same reason. A `comptime` constant is not known while types are
 read, so it cannot be an array's length (E150).
 

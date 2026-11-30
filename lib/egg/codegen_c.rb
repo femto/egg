@@ -6879,6 +6879,7 @@ module Egg
       case e
       in Var[name:] then var_ref(name)
       in Deref[expr: ptr]
+        (@builtins_used ||= {})["deref"] = true
         # Checked: a null pointer panics instead of crashing.
         p = place?(ptr) ? lvalue(ptr) : hoist(expr(ptr), ptr.ty)
         "(*(#{p} != NULL ? #{p} : (#{c_type(ptr.ty)})#{helper('egg_null_deref')}()))"
