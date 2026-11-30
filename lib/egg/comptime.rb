@@ -47,13 +47,19 @@ module Egg
       outside = OUTSIDE.keys.find { |b| gen.builtin_used?(b) }
       what = outside.nil? ? nil : OUTSIDE[outside]
       what = "calls C (#{gen.externs_called.first}, an extern fn)" if what.nil? && !gen.externs_called.empty?
-      unsafe = (TypeChecker::UNSAFE_BUILTINS + ["deref"]).find { |b| gen.builtin_used?(b) }
+      unsafe = (TypeChecker::UNSAFE_BUILTINS + %w[deref str_from_c]).find { |b| gen.builtin_used?(b) }
       if what.nil? && !unsafe.nil?
-        return [diag(exprs[0], "comptime code uses pointers (#{unsafe == 'deref' ? 'p.*' : "@#{unsafe}"}), which it may not: eggc runs it whenever it checks the program, so it must be safe Egg")]
+        shown = { "deref" => "p.*", "str_from_c" => "a.str_from_c" }[unsafe] || "@#{unsafe}"
+        return [diag(exprs[0], "comptime code uses pointers (#{shown}), which it may not: eggc runs it whenever it checks the program, so it must be safe Egg")]
       end
       return [diag(exprs[0], "comptime code #{what}, which would make each build different")] unless what.nil?
       out, failure = run(c, Egg.links(@program, gen.uses_net?, gen.uses_threads?, gen.uses_random?))
-      return [diag(exprs[0], failure)] unless failure.nil?
+      unless failure.nil?
+        # Each expression's value is a line, flushed: one that failed as it
+        # ran is the first without one (out is nil if it never ran).
+        done = out.nil? ? 0 : out.count("\n")
+        return [diag(exprs[done] || exprs[0], failure)]
+      end
       # An empty struct prints nothing: its line is empty, and kept.
       lines = out.split("\n", -1)
       diags = []
@@ -126,7 +132,7 @@ module Egg
           if Time.now > deadline
             Process.kill("KILL", pid)
             Process.wait2(pid)
-            return [nil, "comptime code ran longer than #{TIMEOUT} seconds"]
+            return [File.read(out_path), "comptime code ran longer than #{TIMEOUT} seconds"]
           end
           sleep 0.01
         end
@@ -134,7 +140,7 @@ module Egg
         errs = File.read(err_path)
         unless status.success?
           panic = errs[/egg panic: (.*)/, 1]
-          return [nil, panic.nil? ? "comptime code failed (#{status})" : "comptime code panicked: #{panic}"]
+          return [out, panic.nil? ? "comptime code failed (#{status})" : "comptime code panicked: #{panic}"]
         end
         [out, nil]
       end

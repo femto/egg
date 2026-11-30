@@ -1,0 +1,16 @@
+// error: E160 @15
+// a.str_from_c reads through a pointer, as p.* does: not in comptime code.
+uses io, alloc
+allow unsafe
+
+fn len(a: Allocator) i64 {
+    const p: *u8 = null
+    const s = a.str_from_c(p)
+    defer a.free(s)
+    return @len(s)
+}
+
+fn main(io: Io) void {
+    // Without the check this would read through a null pointer when checked.
+    io.print(comptime len(@comptimeAllocator()))
+}

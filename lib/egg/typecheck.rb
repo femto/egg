@@ -2149,7 +2149,11 @@ module Egg
       in Defer[expr:, err:, line:, col:]
         what = err ? "errdefer" : "defer"
         if err && !@current.ret.start_with?("!") && @current.ret != "error"
-          err("E118", "'errdefer' runs when the function returns an error, but '#{@current.func.name}' returns #{@current.ret}; use defer", line, col)
+          if @current.func.name.start_with?("comptime#")
+            err("E118", "'errdefer' runs when a function returns an error, and a comptime expression is not one; use defer", line, col)
+          else
+            err("E118", "'errdefer' runs when the function returns an error, but '#{@current.func.name}' returns #{@current.ret}; use defer", line, col)
+          end
         end
         t = check_expr(expr)
         if contains_try?(expr)
@@ -4958,6 +4962,10 @@ module Egg
       func = Func.new(name, [], nil, Block.new([]), e.line, e.col, nil, @mod.prefix)
       sig = new_sig(name, func, "egg_comptime_#{@comptime_count}", @tenv, @this, nil)
       sig.params = []
+      # Its result type is known once e is checked; until then it returns
+      # nothing, so that what asks (an errdefer in a catch block) has an
+      # answer.
+      sig.ret = "void"
       saved = [@current, @scopes, @loop_depth]
       @current = sig
       @scopes = [{}]
@@ -4992,6 +5000,7 @@ module Egg
       info = @types[t]
       return false if info.nil?
       case info.kind
+      when :distinct then comptime_value?(under(t), seen.merge(t => true))
       when :prim then num?(t) || t == "bool" || t == "str"
       when :enum then true
       when :array, :opt then comptime_value?(info.elem || info.inner, seen.merge(t => true))

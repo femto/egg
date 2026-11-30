@@ -4633,7 +4633,9 @@ module Egg
         else
           @out << "    #{ct_put(sig.ret)}(#{sig.c_name}());\n"
         end
-        @out << "    printf(\"\\n\");\n"
+        # Flushed, so that a panic or a timeout after it is known to be
+        # in the next expression (comptime.rb counts the lines).
+        @out << "    printf(\"\\n\");\n    fflush(stdout);\n"
       end
       @out << "    return 0;\n}\n"
       nil
@@ -6591,7 +6593,10 @@ module Egg
                t = args[0].ty
                case m
                when "Allocator.float_str" then line("#{helper('egg_append_float')}(#{fields}, (double)#{codes[0]}, #{t == 'f32'});")
-               when "Allocator.str_from_c" then line("#{helper('egg_append_cstr')}(#{fields}, #{codes[0]});")
+               when "Allocator.str_from_c"
+                 # It reads through a pointer, as p.* does (comptime.rb).
+                 (@builtins_used ||= {})["str_from_c"] = true
+                 line("#{helper('egg_append_cstr')}(#{fields}, #{codes[0]});")
                else
                  fn, cast = t.start_with?("i") ? ["egg_append_int", "int64_t"] : ["egg_append_uint", "uint64_t"]
                  line("#{helper(fn)}(#{fields}, (#{cast})#{codes[0]});")

@@ -1,0 +1,17 @@
+// error: E118 @15
+// A comptime expression returns no error, so errdefer has nothing to run on.
+uses io
+
+fn f() !i64 {
+    return 1
+}
+
+fn cleanup() void {
+}
+
+fn main(io: Io) void {
+    // (The block also gives no value: a second E118, at 14.)
+    io.print(comptime (f() catch {
+        errdefer cleanup()
+    }))
+}
