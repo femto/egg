@@ -264,7 +264,12 @@ module Egg
 
     def check
       collect
-      @consts.each_value { |c| const_type(c) if c.value.is_a?(ComptimeExpr) }
+      # Every constant is checked, whether anything uses it or not, once
+      # the signatures are known: a `comptime f(...)` one, or one that
+      # names it, calls f. A type or signature that needs a constant
+      # before then evaluates it on the spot (const_type).
+      @sigs_ready = true
+      @consts.each_value { |c| const_type(c) }
       until @queue.empty?
         sig = @queue.shift
         check_body(sig)
@@ -348,9 +353,6 @@ module Egg
       end
       # Types first (so signatures can refer to them), then signatures.
       @decls.each_value { |d| decl_type(d) }
-      # Every constant is checked, whether anything uses it or not; one
-      # that is `comptime f(...)` once the signatures it calls are known.
-      @consts.each_value { |c| const_type(c) unless c.value.is_a?(ComptimeExpr) }
       @program.funcs.each do |f|
         sig = @sigs[f.name]
         next if sig.nil? || sig.func != f
@@ -546,7 +548,12 @@ module Egg
       declared = c.type.nil? ? nil : resolve_type(c.type, c.line, c.col)
       return "error" if declared == "error"
       if c.value.is_a?(ComptimeExpr)
-        # const X = comptime f(...): any value comptime can give.
+        # const X = comptime f(...): any value comptime can give, once the
+        # functions it may call are known (not in a type, such as [X]u8).
+        unless @sigs_ready
+          err("E150", "a `comptime` constant is not known while types and signatures are read (as in [N]T): use a literal or integer arithmetic there", c.line, c.col)
+          return "error"
+        end
         t = check_expr(c.value, declared)
         expect_type(declared, t, c.value) unless declared.nil? || t == "error"
         c.lit = c.value
@@ -4939,6 +4946,13 @@ module Egg
     # type is e's, unwrapped once if e is a !T (an error is a compile
     # error), and must be a value that can be written as a literal.
     def check_comptime(e, expected)
+      if contains_try?(e.expr)
+        # Its function would return from inside e: there is nothing to
+        # return to, and comptime already turns an error into a compile
+        # error.
+        err("E118", "comptime gives the value of a !T itself, and an error is a compile error: write `comptime f()`, not `comptime (try f())` (nor a catch or orelse that returns)", e.line, e.col)
+        return "error"
+      end
       @comptime_count = (@comptime_count || 0) + 1
       name = "comptime##{@comptime_count}"
       func = Func.new(name, [], nil, Block.new([]), e.line, e.col, nil, @mod.prefix)

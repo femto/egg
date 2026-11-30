@@ -8,11 +8,13 @@
 # would at run time: the same checks, the same arithmetic.
 #
 # Comptime code has only the Allocator @comptimeAllocator() gives: no
-# capability reaches it, and code that would read the clock, random bytes
-# or call C (an extern fn) is refused, so that a build gives the same
-# program each time. A panic, an error from a !T, a C compiler that fails
-# and a program that runs longer than TIMEOUT seconds are compile errors
-# at the comptime expression.
+# capability reaches it, and code that would read the clock, random
+# bytes or an address (@intFromPtr), or call C (an extern fn), is
+# refused, so that a build gives the same program each time; maps hash
+# under a fixed key (EGG_HASH_SEED) for the same reason. A panic, an
+# error from a !T, a float that is not finite, a C compiler that fails
+# or cannot be run, and a program that runs longer than TIMEOUT seconds
+# are compile errors at the comptime expression.
 
 require "tmpdir"
 require "open3"
@@ -21,8 +23,9 @@ module Egg
   class Comptime
     TIMEOUT = 10
 
-    # Helpers of the generated C that reach outside the program.
-    OUTSIDE = %w[egg_clock_now egg_clock_monotonic egg_random_fill].freeze
+    # Builtins whose values differ from one run to the next.
+    OUTSIDE = { "clockNow" => "reads the clock", "clockMonotonic" => "reads the clock",
+                "randomFill" => "reads random bytes", "intFromPtr" => "reads an address (@intFromPtr)" }.freeze
 
     def initialize(program, checker)
       @program = program
@@ -38,14 +41,14 @@ module Egg
       sigs = exprs.map { |e| e.info[:sig] }
       gen = CodegenC.new(@program, @checker)
       c = gen.generate_comptime(sigs)
-      outside = OUTSIDE.find { |h| gen.uses_helper?(h) }
-      unless outside.nil? && @checker.externs.none? { |x| gen.wanted?(x.c_name) }
-        what = outside.nil? ? "calls C (an extern fn)" : "reads the clock or random bytes"
-        return [diag(exprs[0], "comptime code #{what}, which would make each build different")]
-      end
+      outside = OUTSIDE.keys.find { |b| gen.builtin_used?(b) }
+      what = outside.nil? ? nil : OUTSIDE[outside]
+      what = "calls C (#{gen.externs_called.first}, an extern fn)" if what.nil? && !gen.externs_called.empty?
+      return [diag(exprs[0], "comptime code #{what}, which would make each build different")] unless what.nil?
       out, failure = run(c, Egg.links(@program, gen.uses_net?, gen.uses_threads?, gen.uses_random?))
       return [diag(exprs[0], failure)] unless failure.nil?
-      lines = out.split("\n")
+      # An empty struct prints nothing: its line is empty, and kept.
+      lines = out.split("\n", -1)
       diags = []
       exprs.each_with_index do |e, i|
         line = lines[i]
@@ -63,12 +66,23 @@ module Egg
           end
           t = @types[t].inner
         end
+        bad = nonfinite(tokens.join(" "), t)
+        if bad
+          diags << diag(e, "comptime code gave a float that is not finite (#{bad}), which a program cannot be written with")
+          next
+        end
         e.info[:lit] = literal(tokens, t, e.line, e.col)
       end
       diags
     end
 
     private
+
+    # The first token of a value that is an infinity or NaN, or nil (only
+    # floats print those, as C's %a does).
+    def nonfinite(text, _t)
+      text.split(" ").find { |tok| tok =~ /\A-?(inf|nan)/i }
+    end
 
     def diag(e, message)
       Diagnostic.new("E160", message, e.line, e.col, file_of(e))
@@ -86,13 +100,17 @@ module Egg
         src = File.join(dir, "comptime.c")
         exe = File.join(dir, Gem.win_platform? ? "comptime.exe" : "comptime")
         File.write(src, c)
-        _, err, st = Open3.capture3(cc, "-std=c99", "-w", "-o", exe, src, *links.map { |l| "-l#{l}" })
+        begin
+          _, err, st = Open3.capture3(cc, "-std=c99", "-w", "-o", exe, src, *links.map { |l| "-l#{l}" })
+        rescue SystemCallError => e
+          return [nil, "the C compiler ('#{cc}') could not be run for the comptime program: #{e.message}"]
+        end
         return [nil, "the C compiler ('#{cc}') failed on the comptime program: #{err.lines.first(3).join.strip}"] unless st.success?
         # The output goes to files, and the program is killed if it runs
         # too long (Timeout alone would leave it running).
         out_path = File.join(dir, "out")
         err_path = File.join(dir, "err")
-        pid = Process.spawn(exe, out: out_path, err: err_path)
+        pid = Process.spawn({ "EGG_HASH_SEED" => "1" }, exe, out: out_path, err: err_path)
         deadline = Time.now + TIMEOUT
         status = nil
         while status.nil?

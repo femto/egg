@@ -3803,13 +3803,13 @@ module Egg
 
     # For the comptime program (comptime.rb): whether the C uses a helper,
     # and whether it has the function c_name.
-    def uses_helper?(name)
-      @used.key?(name)
+    def builtin_used?(name)
+      (@builtins_used || {}).key?(name)
     end
 
-    def wanted?(c_name)
-      sig = @by_c_name[c_name]
-      !sig.nil? && @bodies.key?(sig)
+    # The extern fns the generated code calls, by C name.
+    def externs_called
+      (@externs_called || {}).keys
     end
 
     # Functions are emitted from roots (main) to what their code refers to:
@@ -5234,10 +5234,12 @@ module Egg
       in Field[info: { fn_ref: String => c_name }]
         want(c_name)
         c_name
+      # A constant has its declared type: const N: ?i64 = comptime 1 is
+      # a ?i64 holding an i64 literal.
       in Var[info: { const: c }]
-        expr(c.lit)
+        coerce(expr(c.lit), c.lit.ty, c.ty)
       in Field[info: { const: c }]
-        expr(c.lit)
+        coerce(expr(c.lit), c.lit.ty, c.ty)
       in Var[name:]
         var_ref(name)
       in Unary[op:, operand:, info: { neg_lit: true }]
@@ -5315,9 +5317,13 @@ module Egg
         # What the comptime program gave, as a literal (comptime.rb).
         coerce(expr(lit), lit.ty, e.ty)
       in ComptimeExpr[info: { sig: sig }]
-        # In the comptime program itself: its function is run.
+        # In the comptime program itself: its function is run, and a !T
+        # gives its T (an error is a panic, and so a compile error).
         want(sig.c_name)
-        "#{sig.c_name}()"
+        return "#{sig.c_name}()" unless sig.ret.start_with?("!")
+        r = hoist("#{sig.c_name}()", sig.ret)
+        line("if (#{r}.err) #{helper('egg_panic')}(\"a comptime expression inside this one gave an error\");")
+        "#{r}.value"
       in AddrOf[expr: place]
         "(&#{lvalue(place)})"
       in Deref
@@ -5495,6 +5501,8 @@ module Egg
     # is hoisted into a temporary, so the call happens here and now.
     # The function called c_name is needed: emit it (once).
     def want(c_name)
+      @extern_names ||= @checker.externs.to_h { |x| [x.c_name, true] }
+      (@externs_called ||= {})[c_name] = true if @extern_names[c_name]
       sig = @by_c_name[c_name]
       return if sig.nil? || @bodies.key?(sig)
       @bodies[sig] = nil
@@ -6598,6 +6606,7 @@ module Egg
     end
 
     def builtin(e, name, args)
+      (@builtins_used ||= {})[name] = true
       a = args[0]
       case name
       when "comptimeAllocator" then "((#{c_type('Allocator')}){ 0 })"

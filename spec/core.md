@@ -1875,10 +1875,14 @@ comptime may give.
 Its value must be one a program can hold as written: a number, `bool`,
 `str`, an enum, or a struct, union, array or optional of those (E159). A
 buffer may be built while comptime code runs, but not given back. If e
-is a `!T`, its value is the T, and an error is a compile error. So are a
-panic, comptime code that runs longer than 10 seconds, and code that
-reads the clock or random bytes or calls an `extern fn`, which would
-make each build of the program different (all E160).
+is a `!T`, its value is the T, and an error is a compile error (so
+`comptime (try f())` is E118: write `comptime f()`). So are a panic, a
+float that is not finite, comptime code that runs longer than 10
+seconds, and code that reads the clock, random bytes or an address
+(`@intFromPtr`) or calls an `extern fn`, which would make each build of
+the program different (all E160). Maps hash under a fixed key there, for
+the same reason. A `comptime` constant is not known while types are
+read, so it cannot be an array's length (E150).
 
 ```egg
 // expect: 832040

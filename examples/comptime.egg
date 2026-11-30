@@ -7,8 +7,12 @@
 // expect: 20
 // expect: 0.5 true
 // expect: some 7
+// expect: 42 8 empty
+// expect: 21 3
 // expect: big 300
 uses alloc, io
+
+const map = @import("std/map")
 
 // comptime f(...): f run when compiling, its value written into the program.
 const Point = struct {
@@ -83,7 +87,34 @@ fn size(n: i64) Size {
     return if (n < 256) Size{ .small = @as(u8, n) } else Size{ .big = n }
 }
 
+const Empty = struct {}
+
+fn empty() Empty {
+    return Empty{}
+}
+
+// A comptime expression inside a function another one runs: a !T inside
+// gives its T there too.
+fn tens_plus_one() i64 {
+    return comptime tens() + 1
+}
+
+// How many different words, with a map, when compiling.
+fn distinct(a: Allocator) i64 {
+    var m = map.HashMap(i64, i64).init()
+    defer a.free(m)
+    for ([_]i64{ 3, 1, 3, 2, 1 }) |w| {
+        m.put(a, w, 1)
+    }
+    return m.count()
+}
+
 const FIB30 = comptime fib(30)
+// A constant that names a comptime one, and one of an optional type.
+const P2 = P
+const MAYBE: ?i64 = comptime fib(6)
+const NOTHING = comptime empty()
+const DISTINCT = comptime distinct(@comptimeAllocator())
 const P = comptime origin(21)
 const SQUARES = comptime squares(@comptimeAllocator(), 100)
 
@@ -100,6 +131,10 @@ fn main(io: Io) void {
     if (comptime maybe(7)) |v| {
         io.print("some ", v)
     }
+    if (MAYBE) |m| {
+        io.print(P2.x, " ", m, " ", if (@sizeOf(Empty) >= 0) "empty" else "")
+    }
+    io.print(comptime tens_plus_one(), " ", DISTINCT)
     switch (comptime size(300)) {
         .small => |s| {
             io.print("small ", s)

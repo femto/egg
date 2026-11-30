@@ -72,7 +72,7 @@ program imports:
 | E156 | checker | a `MultiArrayList(T)` whose T is not a struct (an integer, a union, an owned struct, ...) or has no fields | use a struct with at least one field; its fields may own memory |
 | E158 | checker | `@comptimeAllocator()` outside a `comptime` expression | take an `Allocator` as a parameter at run time; inside `comptime f(...)`, pass `@comptimeAllocator()` to f |
 | E159 | checker | a `comptime` expression whose value is not one a program can hold as written: a `Buf`, a slice other than `str`, a pointer, a function, a capability, or a struct, union, array or optional holding one | give back the plain values the program needs (numbers, text, enums, and structs, unions, arrays and optionals of those) |
-| E160 | comptime | a `comptime` expression that could not be worked out: it panicked (an integer overflow, an index out of bounds, ...), returned an error from a `!T`, ran longer than 10 seconds, reads the clock or random bytes or calls an `extern fn` (which would make each build different), or the C compiler failed on it | fix what the message names; comptime code is ordinary code, so run it as a test to see why |
+| E160 | comptime | a `comptime` expression that could not be worked out: it panicked (an integer overflow, an index out of bounds, ...), returned an error from a `!T`, gave a float that is not finite, ran longer than 10 seconds, reads the clock, random bytes or an address (`@intFromPtr`) or calls an `extern fn` (which would make each build different), or the C compiler failed on it or could not be run | fix what the message names; comptime code is ordinary code, so run it as a test to see why |
 
 Runtime panics (the program aborts with `egg panic: <message>`):
 

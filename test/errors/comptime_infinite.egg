@@ -1,0 +1,13 @@
+// error: E160 @9
+// A float that is not finite cannot be written into the program.
+uses io
+
+fn forever() f64 {
+    return 1.0 / 0.0
+}
+
+const F = comptime forever()
+
+fn main(io: Io) void {
+    io.print(F)
+}
