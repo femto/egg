@@ -2333,12 +2333,6 @@ module Egg
               err("E127", "the range #{a}...#{b} is empty: its first value is above its last", lo.line, lo.col)
               next
             end
-            ranges.each do |c, d, _|
-              next if int_cmp(a, d) > 0 || int_cmp(c, b) > 0
-              shown = int_cmp(a, c) > 0 ? a : c
-              err("E127", "#{shown} is handled twice", lo.line, lo.col)
-              break
-            end
             ranges << [a, b, lo]
             mine << [a, b]
           end
@@ -2349,9 +2343,33 @@ module Egg
         check_block(arm.body)
         close_scope(@scopes.pop)
       end
+      report_overlaps(ranges)
       err("E127", "a switch on a #{t} needs an else, for the values no arm lists", line, col) unless has_else
       stmt.subject.info ||= {}
       stmt.subject.info[:switch] = { kind: :int, ranges: arm_ranges }
+    end
+
+    # A value in two arms of an integer switch: ranges are [lo, hi, expr],
+    # in the order written. Sorted by their first values, a switch with no
+    # overlap is checked in one pass over neighbours, so a large one costs
+    # n log n; only when two overlap is each range compared with those
+    # written before it, to report it where it was written.
+    def report_overlaps(ranges)
+      high = nil
+      clash = ranges.sort { |x, y| int_cmp(x[0], y[0]) }.any? do |a, b, _|
+        next true if !high.nil? && int_cmp(a, high) <= 0
+        high = b if high.nil? || int_cmp(b, high) > 0
+        false
+      end
+      return unless clash
+      ranges.each_with_index do |(a, b, lo), i|
+        ranges[0...i].each do |c, d, _|
+          next if int_cmp(a, d) > 0 || int_cmp(c, b) > 0
+          shown = int_cmp(a, c) > 0 ? a : c
+          err("E127", "#{shown} is handled twice", lo.line, lo.col)
+          break
+        end
+      end
     end
 
     # The value of an arm's constant, checked against the subject's type t:

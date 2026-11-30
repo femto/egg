@@ -4998,6 +4998,13 @@ module Egg
     # would call always true (-Wtype-limits).
     def int_test(arm, ranges, t, base)
       min, max = TypeChecker::INT_RANGE[t]
+      # A usize is tested as a u64: a bound above 32 bits, narrowed to
+      # size_t, would panic on a 32-bit target (int_lit) even for a subject
+      # that fits, and a subject never equals a bound past its width.
+      if t == "usize"
+        base = "((uint64_t)#{base})"
+        t = "u64"
+      end
       tests = []
       arm.values.each_with_index do |v, k|
         a, b = ranges[k]

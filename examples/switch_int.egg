@@ -1,7 +1,7 @@
 // switch on integers: character classes, constants and ranges, the ends
 // of a type's range, break and continue in an arm, a u64 above i64, an arm
-// covering a whole u8 or none at all, and arms folded before their range
-// is checked (256 - 1 fits a u8).
+// covering a whole u8 or none at all, arms folded before their range is
+// checked (256 - 1 fits a u8), and a usize against bounds past 32 bits.
 // expect: space digit ident control other other
 // expect: 122330
 // expect: 35
@@ -9,6 +9,7 @@
 // expect: neg zero pos
 // expect: min 255
 // expect: 1 0 1 0 1
+// expect: 0 1 2 3 4
 uses io
 
 const KIND_A: i16 = 3
@@ -88,6 +89,8 @@ fn main(io: Io) void {
     io.print(sign(-128), " ", sign(0), " ", sign(127))
     io.print(lowest(-9223372036854775807 - 1), " ", top(255))
     io.print(whole(7), " ", only_else(9), " ", folded(255), " ", folded(3), " ", folded_neg(-5))
+    const huge: u64 = 5000000000
+    io.print(size_class(0), " ", size_class(100), " ", size_class(10000), " ", size_class(@as(usize, huge)), " ", size_class(@as(usize, huge - 705032704)))
 }
 
 fn sign(x: i8) str {
@@ -166,6 +169,28 @@ fn folded_neg(n: i8) i64 {
         }
         else => {
             return 0
+        }
+    }
+}
+
+// A usize is tested as a u64, so a bound past 32 bits is no narrowing to
+// size_t, which would panic on a 32-bit target for any subject.
+fn size_class(n: usize) i64 {
+    switch (n) {
+        0 => {
+            return 0
+        }
+        1...4096 => {
+            return 1
+        }
+        5000000000 => {
+            return 3
+        }
+        4294967296...4999999999, 5000000001...18446744073709551615 => {
+            return 4
+        }
+        else => {
+            return 2
         }
     }
 }
