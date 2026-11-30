@@ -490,6 +490,7 @@ module Egg
       def walk_expr(expr)
         case expr
         in IntLit | FloatLit | BoolLit | StrLit | EnumLit | ErrorLit | TypeExpr | StructTypeExpr | NullLit then nil
+        in ComptimeExpr[expr: inner] then walk_expr(inner)
         in Var[name:, line:, col:]
           decl = @types[name] || @consts[name]
           if !decl.nil? && lookup_local(name).nil?

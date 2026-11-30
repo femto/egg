@@ -1,0 +1,13 @@
+// error: E101 @12
+// error: E110 @11
+// comptime code sees the top level only: a local has no value yet.
+uses io
+
+fn twice(n: i64) i64 {
+    return n * 2
+}
+
+fn main(io: Io) void {
+    const n = 4
+    io.print(comptime twice(n))
+}

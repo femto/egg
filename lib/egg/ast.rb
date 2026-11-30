@@ -112,6 +112,10 @@ module Egg
   TypeExpr   = Struct.new(:type, :line, :col, :ty, :info)                # a type in value position: []i64
   Deref      = Struct.new(:expr, :line, :col, :ty, :info)                # p.*
   NullLit    = Struct.new(:line, :col, :ty, :info)                       # null
+  # comptime e: e worked out when compiling. The checker makes e the body
+  # of a function of no parameters (info[:sig]), the comptime program runs
+  # it, and info[:lit] is the value it gave, as a literal of type ty.
+  ComptimeExpr = Struct.new(:expr, :line, :col, :ty, :info)
 
   # A source type as text: "i64", "[3]i64", "[]str", "!i64", "Pair(i64)".
   def self.type_src(t)

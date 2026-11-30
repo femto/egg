@@ -1,0 +1,13 @@
+// error: E159 @9
+// A comptime value is written into the program: not a buffer.
+uses io, alloc
+
+fn make(a: Allocator) Buf(u8) {
+    return a.concat("x", "y")
+}
+
+const B = comptime make(@comptimeAllocator())
+
+fn main(io: Io) void {
+    io.print(1)
+}

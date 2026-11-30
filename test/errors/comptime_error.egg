@@ -1,0 +1,16 @@
+// error: E160 @12
+// A comptime !T that gives an error is a compile error.
+uses io
+
+fn parse(s: str) !i64 {
+    if (@len(s) == 0) {
+        return error.Empty
+    }
+    return @len(s)
+}
+
+const B = comptime parse("")
+
+fn main(io: Io) void {
+    io.print(B)
+}
