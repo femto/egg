@@ -1,0 +1,86 @@
+// A switch on an integer: values of its type known when compiling, each
+// in one arm, and an else.
+// error: E127 @20
+// error: E127 @23
+// error: E127 @26
+// error: E003 @29
+// error: E103 @32
+// error: E127 @35
+// error: E127 @43
+// error: E127 @48
+// error: E127 @63
+// error: E003 @79
+const WIDE = 1
+
+fn f(x: u8, y: u8) i64 {
+    switch (x) {
+        1, 2 => {
+            return 1
+        }
+        0...3 => {
+            return 2
+        }
+        9...4 => {
+            return 3
+        }
+        y => {
+            return 4
+        }
+        300 => {
+            return 5
+        }
+        WIDE => {
+            return 6
+        }
+        .a => {
+            return 7
+        }
+        else => {
+            return 0
+        }
+    }
+    switch (x) {
+        10 => |v| {
+            return 9
+        }
+        else => {}
+    }
+    switch (x) {
+        11 => {
+            return 8
+        }
+    }
+    return 0
+}
+
+const Light = enum { red, green }
+
+fn g(l: Light) i64 {
+    switch (l) {
+        .red => {
+            return 1
+        }
+        2 => {
+            return 2
+        }
+        else => {
+            return 0
+        }
+    }
+}
+
+fn main() i64 {
+    return f(1, 2) + g(.red)
+}
+
+// An arm folded before its range is checked: 200 + 100 is 300, past a u8.
+fn h(x: u8) i64 {
+    switch (x) {
+        200 + 100 => {
+            return 1
+        }
+        else => {
+            return 0
+        }
+    }
+}

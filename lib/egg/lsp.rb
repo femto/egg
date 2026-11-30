@@ -431,6 +431,10 @@ module Egg
         in Switch[subject:, arms:]
           walk_expr(subject)
           arms.each do |arm|
+            arm.values.each do |lo, hi|
+              walk_expr(lo)
+              walk_expr(hi) unless hi.nil?
+            end
             @scopes << {}
             unless arm.capture.nil? || arm.capture == "_"
               tok = binding_tokens(arm.line, arm.col)[0]

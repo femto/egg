@@ -67,8 +67,10 @@ module Egg
   For      = Struct.new(:iter, :var, :index_var, :body, :line, :col)      # for (xs) |x| / |x, i|
   # switch (x) { .a, .b => { } .c => |payload| { } else => { } }
   Switch    = Struct.new(:subject, :arms, :line, :col)
-  # names: member names, nil for `else`; capture: payload name or nil
-  SwitchArm = Struct.new(:names, :capture, :body, :line, :col)
+  # names: member names, nil for `else`; capture: payload name or nil;
+  # values: in a switch on an integer, [lo, hi] for each value or range
+  # (hi nil for one value, as in `'a', '0'...'9' =>`), names then []
+  SwitchArm = Struct.new(:names, :capture, :body, :line, :col, :values)
   # select { rx => |v| { } tx.send(v) => { } timeout(ms) => { } closed => { } }
   Select    = Struct.new(:arms, :line, :col)
   # kind: :recv (chan: the Receiver), :send (call: the tx.send(v) MethodCall),

@@ -65,7 +65,8 @@ for_stmt    = "for" , "(" , expr , ")" , "|" , IDENT , [ "," , IDENT ] , "|" , b
 switch_stmt = "switch" , "(" , expr , ")" , "{" , { NL } , { arm , [ "," ] , { NL } } , "}" ;
 arm         = ( member , { "," , member } | "else" ) , "=>" ,
               [ "|" , IDENT , "|" ] , block ;
-member      = "." , IDENT | "error" , "." , IDENT ;   (* error.Name: in a switch on an anyerror *)
+member      = "." , IDENT | "error" , "." , IDENT     (* error.Name: in a switch on an anyerror *)
+            | expr , [ "..." , expr ] ;              (* a value or an inclusive range: in a switch on an integer *)
 select_stmt = "select" , "{" , { NL } , { select_arm , [ "," ] , { NL } } , "}" ;
 select_arm  = ( "closed" , "=>"                     (* here closed and timeout(...) name these arms *)
               | "timeout" , "(" , expr , ")" , "=>"

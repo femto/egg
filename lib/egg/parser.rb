@@ -507,6 +507,9 @@ module Egg
     #     .c => |payload| { ... }
     #     else => { ... }
     # }
+    #
+    # On an integer, arms are constants and inclusive ranges:
+    #     'a', '0'...'9' => { ... }
     def parse_switch
       t = expect_kw("switch")
       expect_op("(")
@@ -518,12 +521,21 @@ module Egg
       until op?("}")
         at = cur
         names = nil
+        values = []
         if kw?("else")
           advance
         else
           names = []
           while true
-            if kw?("error")
+            if !op?(".") && !kw?("error")
+              lo = parse_expr
+              hi = nil
+              if op?("...")
+                advance
+                hi = parse_expr
+              end
+              values << [lo, hi]
+            elsif kw?("error")
               # error.Name, in a switch on an error
               advance
               expect_op(".")
@@ -544,7 +556,7 @@ module Egg
           capture = expect(:ident, "payload name").text
           expect_op("|")
         end
-        arms << SwitchArm.new(names, capture, parse_block, at.line, at.col)
+        arms << SwitchArm.new(names, capture, parse_block, at.line, at.col, values)
         advance if op?(",")
         skip_nl
       end
