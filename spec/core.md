@@ -51,7 +51,7 @@ fn add(a: i64, b: i64) i64 {
 
 - Source is UTF-8. Identifiers are ASCII: `[A-Za-z_][A-Za-z0-9_]*`.
 - Keywords: `fn return if else while for break continue switch var const
-  true false and or struct enum union try catch orelse error inout sink comptime uses
+  true false and or struct enum union distinct try catch orelse error inout sink comptime uses
   allow extern link owned null defer errdefer`.
 - Integer literals are decimal digits, optionally separated by `_`
   (`1_000_000`), at most 18446744073709551615; `0x` starts a hex one
@@ -282,6 +282,87 @@ const A = B
 const B = A
 
 fn main() i64 {
+    return 0
+}
+```
+
+### Distinct types
+
+`const Name = distinct T` makes a new type from a number type, `bool` or
+`str` (or another distinct type, which is made from one of those): it has
+T's values and T's operations, but it is not T, and it does not mix with T
+or with any other type. Ids, flags and paths that must not be confused
+with one another, or with plain numbers and text, are distinct types.
+
+- Its operators are T's, between two values of it: `a + b`, `flags & f`,
+  `a < b` and `a == b` are a `NodeId`, a `TypeFlags`, a `bool`; a distinct
+  str indexes (a `u8`), slices (the same type), loops and has `@len`, and a
+  distinct bool is a condition and takes `!`, `and` and `or`.
+- A literal takes it from the context, as it takes any type: `const f:
+  TypeFlags = 4`, `id + 1`, `path == "a.ts"`, `ok == true`.
+- Anything else mixes only through `@as`, in either direction: `@as(u32,
+  id)`, `@as(NodeId, n)`, `@as(str, path)`, `@as(Path, s)`. Between number
+  types, `@as` converts as it does for T (section 7).
+- It may declare methods, in braces after T, as a struct does:
+  `const Kind = distinct i16 { fn is_keyword(self: Kind) bool { ... } }`.
+- It is a map key when T is one, prints as T, and is laid out as T.
+  `@typeName` gives its own name.
+
+```egg
+// expect: 8 true -2
+// expect: 12 true false
+// expect: c.ts true 8
+// expect: 9 1
+uses io
+
+const NodeId = distinct u32
+const Kind = distinct i16
+const Path = distinct str
+const TypeFlags = distinct u32 {
+    fn has(self: TypeFlags, f: TypeFlags) bool {
+        return self & f != 0
+    }
+}
+
+const UNION: TypeFlags = 4
+const ANY: TypeFlags = 1 << 3
+const IDENT: Kind = -2
+
+fn next(id: NodeId) NodeId {
+    return id + 1
+}
+
+fn base(p: Path) Path {
+    var i = @len(p) - 1
+    while (i >= 0 and p[i] != '/') {
+        i = i - 1
+    }
+    return p[i + 1..]
+}
+
+fn main(io: Io) void {
+    const id: NodeId = 7
+    io.print(next(id), " ", next(id) > id, " ", IDENT)
+    const f = UNION | ANY
+    io.print(f, " ", f.has(ANY), " ", f.has(2))
+    const p: Path = "a/b/c.ts"
+    io.print(base(p), " ", base(p) == "c.ts", " ", @len(p))
+    const raw: u32 = @as(u32, next(id))
+    io.print(raw + 1, " ", @as(NodeId, 1))
+}
+```
+
+```egg
+// error: E103
+const NodeId = distinct u32
+const TypeId = distinct u32
+
+fn main() i64 {
+    const n: NodeId = 1
+    const t: TypeId = 1
+    if (n == t) {
+        return 1
+    }
     return 0
 }
 ```
@@ -3778,9 +3859,8 @@ fn main(io: Io, a: Allocator) void {
 
 Closures, `x.?`, optional owned fields (`?Db` in a struct), many-item
 pointers, reflection beyond
-`@sizeOf`/`@typeName`, private (non-`pub`) names, distinct types (a new type
-over an existing one; an `owned struct` covers those that hold a buffer, but
-not a plain `UserId`), and capabilities other
+`@sizeOf`/`@typeName`, private (non-`pub`) names, distinct types made from
+anything but a number type, bool or str, and capabilities other
 than `io`, `args`, `fs`, `net`, `thread` and `alloc`. See the design document's roadmap for when each
 arrives.
 

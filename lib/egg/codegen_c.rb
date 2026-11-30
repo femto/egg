@@ -3809,6 +3809,7 @@ module Egg
     attr_reader :skipped
 
     def generate(roots = [@checker.main_sig])
+      @checker.erase_distinct
       @by_c_name = @checker.concrete.to_h { |sig| [sig.c_name, sig] }
       @wanted = []
       # By identity: a Sig is a Struct, whose hash and == would walk its
@@ -4334,6 +4335,7 @@ module Egg
       else
         info = @types[t]
         return "#{c_type(info.inner)} *" if info&.kind == :ptr
+        return c_type(info.inner) if info&.kind == :distinct
         raise "codegen: unknown type #{t}" if info.nil?
         info.c_name
       end
@@ -4370,7 +4372,7 @@ module Egg
 
     def emit_type(canon, done)
       info = @types[canon]
-      return if info.nil? || info.kind == :prim || TypeChecker::FILE_TYPES.key?(canon) || done[canon]
+      return if info.nil? || info.kind == :prim || info.kind == :distinct || TypeChecker::FILE_TYPES.key?(canon) || done[canon]
       done[canon] = true
       # Marks name the declaring module's file; emitting a field's type
       # (maybe from another module) first must not change that. Arrays,

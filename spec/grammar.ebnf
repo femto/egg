@@ -35,7 +35,8 @@ name        = IDENT , [ "." , IDENT ] ;              (* m.Point: a type of an im
 fn_type     = "fn" , "(" , nl , [ fn_param , nl , { "," , nl , fn_param , nl } , [ "," , nl ] ] , ")" , type ;
 fn_param    = [ "inout" | "sink" ] , type ;
 
-type_decl   = "const" , IDENT , "=" , ( struct_body_kw | enum_body | union_body ) ;
+type_decl   = "const" , IDENT , "=" , ( struct_body_kw | enum_body | union_body | distinct_body ) ;
+distinct_body = "distinct" , type , [ "{" , { NL } , { func , { NL } } , "}" ] ;   (* T: a number type, bool or str *)
 type_alias  = "const" , IDENT , "=" , type , NL ;
 struct_body_kw = [ "owned" | "extern" ] , "struct" , struct_body ;
 struct_body = "{" , { NL } , { ( field | func ) , [ "," ] , { NL } } , "}" ;
@@ -126,5 +127,5 @@ CHAR        = "'" , ( byte | escape | "\x" , hex , hex ) , "'" ;  (* an INT: 'a'
 BUILTIN     = "@" , IDENT ;
 COMMENT     = "//" , { any char except newline } ;
 KEYWORDS    = fn return if else while for break continue switch select var const
-              true false and or struct enum union try catch orelse error inout sink comptime uses
+              true false and or struct enum union distinct try catch orelse error inout sink comptime uses
               allow extern link owned null defer errdefer ;

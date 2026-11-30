@@ -1,0 +1,80 @@
+// Distinct types: ids, flags with a method, a path made from str, a
+// distinct bool; in struct fields, optionals, buffers and map keys and
+// values; @as both ways.
+// expect: 8 true true -2
+// expect: 12 true false 3
+// expect: tsc.egg true 16 true
+// expect: usr 9 -2 300
+// expect: ok
+// expect: /usr/lib/tsc.egg none
+// expect: 1 NodeId 4
+// expect: 10 0
+uses io, alloc
+
+const map = @import("std/map")
+
+const NodeId = distinct u32
+const TypeFlags = distinct u32 {
+    fn has(self: TypeFlags, f: TypeFlags) bool {
+        return self & f != 0
+    }
+}
+const Kind = distinct i16
+const Path = distinct str
+const Ok = distinct bool
+
+const FLAG_UNION: TypeFlags = 4
+const FLAG_ANY: TypeFlags = 1 << 3
+const KIND_IDENT: Kind = -2
+
+const Node = struct {
+    id: NodeId
+    kind: Kind
+    parent: ?NodeId
+}
+
+fn next(id: NodeId) NodeId {
+    return id + 1
+}
+
+fn base(p: Path) Path {
+    var i = @len(p) - 1
+    while (i >= 0 and p[i] != '/') {
+        i = i - 1
+    }
+    return p[i + 1..]
+}
+
+fn main(io: Io, a: Allocator) void {
+    const n = Node{ .id = 7, .kind = KIND_IDENT, .parent = null }
+    const m = next(n.id)
+    io.print(m, " ", m == 8, " ", m > n.id, " ", n.kind)
+    const f = FLAG_UNION | FLAG_ANY
+    io.print(f, " ", f.has(FLAG_ANY), " ", f.has(2), " ", ~f & 15)
+    const p: Path = "/usr/lib/tsc.egg"
+    io.print(base(p), " ", base(p) == "tsc.egg", " ", @len(p), " ", p < "/z")
+    const s: str = @as(str, p)
+    const q = @as(Path, s[1..4])
+    io.print(q, " ", @as(u32, m) + 1, " ", @as(i64, n.kind), " ", @as(NodeId, 300))
+    const ok: Ok = true
+    if (ok and !(!ok)) {
+        io.print("ok")
+    }
+    var ids = map.HashMap(NodeId, Path).init()
+    defer a.free(ids)
+    ids.put(a, m, p)
+    io.print(ids.get(8) orelse "none", " ", ids.get(9) orelse "none")
+    var paths = map.HashMap(Path, i64).init()
+    defer a.free(paths)
+    paths.put(a, p, 1)
+    io.print(paths.get(p) orelse 0, " ", @typeName(NodeId), " ", @sizeOf(NodeId))
+    var xs: Buf(NodeId) = .empty
+    defer a.free(xs)
+    a.push(&xs, m)
+    a.push(&xs, 2)
+    var total: NodeId = 0
+    for (xs) |x| {
+        total = total + x
+    }
+    io.print(total, " ", n.parent orelse 0)
+}
