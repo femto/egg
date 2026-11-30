@@ -1,6 +1,6 @@
 // Distinct types: ids, flags with a method, a path made from str, a
 // distinct bool; in struct fields, optionals, buffers and map keys and
-// values; @as both ways.
+// values; @as both ways; a switch on a distinct integer.
 // expect: 8 true true -2
 // expect: 12 true false 3
 // expect: tsc.egg true 16 true
@@ -9,6 +9,7 @@
 // expect: /usr/lib/tsc.egg none
 // expect: 1 NodeId 4
 // expect: 10 0
+// expect: ident range other
 uses io, alloc
 
 const map = @import("std/map")
@@ -77,4 +78,22 @@ fn main(io: Io, a: Allocator) void {
         total = total + x
     }
     io.print(total, " ", n.parent orelse 0)
+    io.print(kind_name(KIND_IDENT), " ", kind_name(5), " ", kind_name(KIND_LAST + 1))
+}
+
+const KIND_FIRST: Kind = 1
+const KIND_LAST: Kind = 9
+
+fn kind_name(k: Kind) str {
+    switch (k) {
+        KIND_IDENT => {
+            return "ident"
+        }
+        KIND_FIRST...KIND_LAST => {
+            return "range"
+        }
+        else => {
+            return "other"
+        }
+    }
 }
