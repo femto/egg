@@ -556,16 +556,7 @@ module Egg
       if int_const?(v)
         n = eval_int(v)
         return "error" if n.nil?
-        # A negative value is -literal: -n of i64's minimum, or of a u64
-        # above it (which only a float constant can be), is digits (ints.rb).
-        lit = if n.is_a?(String) && n.start_with?("-")
-                Unary.new("-", IntLit.new(n[1..], c.line, c.col), c.line, c.col)
-              elsif n.is_a?(Integer) && n < 0
-                Unary.new("-", IntLit.new(n == I64_MIN ? I64_MIN_DIGITS : -n, c.line, c.col), c.line, c.col)
-              else
-                IntLit.new(n, c.line, c.col)
-              end
-        lit.info = {}
+        lit = int_literal(n, c.line, c.col)
         c.lit = lit
         t = check_expr(lit, declared || "i64")
         expect_type(declared, t, v) unless declared.nil? || t == "error"
@@ -591,6 +582,21 @@ module Egg
       expect_type(declared, t, v) unless declared.nil? || t == "error"
       c.lit = v
       declared || t
+    end
+
+    # An integer, folded at compile time, as a literal to check against a
+    # type. A negative value is -literal: -n of i64's minimum, or of a u64
+    # above it (which only a float constant can be), is digits (ints.rb).
+    def int_literal(n, line, col)
+      lit = if n.is_a?(String) && n.start_with?("-")
+              Unary.new("-", IntLit.new(n[1..], line, col), line, col)
+            elsif n.is_a?(Integer) && n < 0
+              Unary.new("-", IntLit.new(n == I64_MIN ? I64_MIN_DIGITS : -n, line, col), line, col)
+            else
+              IntLit.new(n, line, col)
+            end
+      lit.info = {}
+      lit
     end
 
     # The constant e names, if it names one.
@@ -2350,19 +2356,31 @@ module Egg
 
     # The value of an arm's constant, checked against the subject's type t:
     # an Integer, or the digits of a u64 above i64 (ints.rb); nil after an
-    # error.
+    # error. As for a constant's value (eval_const): a constant keeps its
+    # type, which must be t; anything else is folded first, exactly, and its
+    # value then checked against t, so 200 + 100 does not fit a u8 and
+    # 256 - 1 does.
     def int_switch_value(e, t)
-      got = check_expr(e, t)
-      return nil if got == "error"
       unless int_const?(e)
+        return nil if check_expr(e, t) == "error"
         err("E127", "a switch arm is a value known when compiling: an integer or character literal, a constant, or arithmetic on those", e.line, e.col)
         return nil
+      end
+      if const_ref(e).nil?
+        n = eval_int(e)
+        return nil if n.nil?
+        got = check_expr(int_literal(n, e.line, e.col), t)
+        return nil if got == "error"
+      else
+        got = check_expr(e, t)
+        return nil if got == "error"
+        n = eval_int(e)
       end
       unless fits?(t, got)
         err("E103", "expected #{t}, found #{got}", e.line, e.col)
         return nil
       end
-      eval_int(e)
+      n
     end
 
     # Orders two values of int_switch_value: digits are above every Integer.

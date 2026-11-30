@@ -1,11 +1,14 @@
 // switch on integers: character classes, constants and ranges, the ends
-// of a type's range, break and continue in an arm, and a u64 above i64.
+// of a type's range, break and continue in an arm, a u64 above i64, an arm
+// covering a whole u8 or none at all, and arms folded before their range
+// is checked (256 - 1 fits a u8).
 // expect: space digit ident control other other
 // expect: 122330
 // expect: 35
 // expect: high
 // expect: neg zero pos
 // expect: min 255
+// expect: 1 0 1 0 1
 uses io
 
 const KIND_A: i16 = 3
@@ -84,6 +87,7 @@ fn main(io: Io) void {
     }
     io.print(sign(-128), " ", sign(0), " ", sign(127))
     io.print(lowest(-9223372036854775807 - 1), " ", top(255))
+    io.print(whole(7), " ", only_else(9), " ", folded(255), " ", folded(3), " ", folded_neg(-5))
 }
 
 fn sign(x: i8) str {
@@ -118,6 +122,50 @@ fn top(x: u8) i64 {
         }
         else => {
             return @as(i64, x)
+        }
+    }
+}
+
+// An arm covering every u8: its test folds away, and the subject's
+// temporary is read by no arm.
+fn whole(x: u8) i64 {
+    switch (x) {
+        0...255 => {
+            return 1
+        }
+        else => {
+            return 0
+        }
+    }
+}
+
+fn only_else(x: u8) i64 {
+    switch (x) {
+        else => {
+            return 0
+        }
+    }
+}
+
+// Arms are folded, then checked against the subject's type.
+fn folded(x: u8) i64 {
+    switch (x) {
+        256 - 1 => {
+            return 1
+        }
+        else => {
+            return 0
+        }
+    }
+}
+
+fn folded_neg(n: i8) i64 {
+    switch (n) {
+        -10 + 5 => {
+            return 1
+        }
+        else => {
+            return 0
         }
     }
 }

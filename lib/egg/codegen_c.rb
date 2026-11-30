@@ -4938,6 +4938,9 @@ module Egg
       int_ranges = subject.info[:switch][:kind] == :int ? subject.info[:switch][:ranges] : nil
       # An integer is read once, into a temporary: each arm tests it.
       base = place?(subject) && int_ranges.nil? ? lvalue(subject) : hoist(expr(subject), t)
+      # An arm can cover every value (0...255 on a u8) and fold its test to
+      # 1, and an else alone has none: the temporary is still read, for C.
+      line("(void)#{base};") unless int_ranges.nil?
       tag = info&.kind == :union ? "#{base}.tag" : base
       # The checker proved the arms exhaustive, so the last arm needs no
       # test; C then also sees that every path returns.

@@ -996,6 +996,9 @@ lists (E127). An arm has no payload to capture. A value is read once, and
 the arms are tested in order, which the C compiler turns into a jump table
 where one pays. A constant must have the subject's type, as in a
 comparison: `const KIND_A: i16 = 3` for a switch on an `i16` (E103).
+Arithmetic is folded first, exactly, and its value must then fit the
+subject's type, as a top-level constant's must fit its declared type:
+`256 - 1` is an arm of a `u8` switch, `200 + 100` is not (E003).
 
 ```egg
 // expect: space digit name other
