@@ -4928,12 +4928,16 @@ module Egg
     end
 
     # switch becomes an if chain over the tag (not a C switch, so that a
-    # `break` in an arm still leaves the enclosing loop).
+    # `break` in an arm still leaves the enclosing loop). On an integer the
+    # chain tests the value itself, which the C compiler turns into a jump
+    # table where one pays.
     def gen_switch(stmt)
       subject = stmt.subject
       t = subject.ty
       info = @types[t]
-      base = place?(subject) ? lvalue(subject) : hoist(expr(subject), t)
+      int_ranges = subject.info[:switch][:kind] == :int ? subject.info[:switch][:ranges] : nil
+      # An integer is read once, into a temporary: each arm tests it.
+      base = place?(subject) && int_ranges.nil? ? lvalue(subject) : hoist(expr(subject), t)
       tag = info&.kind == :union ? "#{base}.tag" : base
       # The checker proved the arms exhaustive, so the last arm needs no
       # test; C then also sees that every path returns.
@@ -4949,13 +4953,11 @@ module Egg
             line("else {")
           end
         else
-          test = arm.names.map do |n|
-            idx = if t == "anyerror" then @checker.error_names.index(n.delete_prefix("error.")) + 1
-                  elsif info.kind == :union then info.fields.index { |m, _| m == n }
-                  else info.members.index(n)
-                  end
-            "#{tag} == #{idx}"
-          end.join(" || ")
+          test = if int_ranges.nil?
+                   enum_test(arm, t, info, tag)
+                 else
+                   int_test(arm, int_ranges[i], t, base)
+                 end
           if i.zero?
             mark(arm.line)
             line("if (#{test}) {")
@@ -4975,6 +4977,37 @@ module Egg
         @locals.pop
       end
       line("}")
+    end
+
+    # Is the subject one of the arm's members?
+    def enum_test(arm, t, info, tag)
+      arm.names.map do |n|
+        idx = if t == "anyerror" then @checker.error_names.index(n.delete_prefix("error.")) + 1
+              elsif info.kind == :union then info.fields.index { |m, _| m == n }
+              else info.members.index(n)
+              end
+        "#{tag} == #{idx}"
+      end.join(" || ")
+    end
+
+    # Is the integer subject one of the arm's values or in one of its
+    # ranges? A bound at the end of the type's range is not tested, which C
+    # would call always true (-Wtype-limits).
+    def int_test(arm, ranges, t, base)
+      min, max = TypeChecker::INT_RANGE[t]
+      tests = []
+      arm.values.each_with_index do |v, k|
+        a, b = ranges[k]
+        if v[1].nil?
+          tests << "#{base} == #{int_lit(a, t)}"
+        else
+          parts = []
+          parts << "#{base} >= #{int_lit(a, t)}" unless a == min
+          parts << "#{base} <= #{int_lit(b, t)}" unless b == max || (max.nil? && b == Egg::U64_MAX_TEXT)
+          tests << (parts.empty? ? "1" : "(#{parts.join(' && ')})")
+        end
+      end
+      tests.join(" || ")
     end
 
     # select: the heads in order, into an array of arms for egg_select;

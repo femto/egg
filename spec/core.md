@@ -905,7 +905,8 @@ const Shape = union(enum) { circle: i64, rect: Size, empty }
 - A member may be owned (a `Buf`, an owned struct); the union is then
   owned, and a `switch` over it may take the payload out (section 21).
 
-`switch` is a statement over an enum or a union (E127 otherwise):
+`switch` is a statement over an enum, a union, an integer (below) or an
+error (section 13); E127 otherwise:
 
 ```
 switch (shape) {
@@ -980,6 +981,80 @@ fn main(io: Io) void {
     switch (Light.red) {
         .red => {
             io.print(1)
+        }
+    }
+}
+```
+
+### switch on an integer
+
+On an integer, each arm lists values of the subject's type known when
+compiling: integer and character literals, constants, arithmetic on those
+(as in a top-level constant), and inclusive ranges `lo...hi` of them. No
+value may be in two arms, and an `else` is required, for the values no arm
+lists (E127). An arm has no payload to capture. A value is read once, and
+the arms are tested in order, which the C compiler turns into a jump table
+where one pays. A constant must have the subject's type, as in a
+comparison: `const KIND_A: i16 = 3` for a switch on an `i16` (E103).
+
+```egg
+// expect: space digit name other
+// expect: 2 1 0
+uses io
+
+const OPEN: i16 = 1
+const CLOSE: i16 = OPEN + 1
+
+fn class(c: u8) str {
+    switch (c) {
+        ' ', '\t', '\n' => {
+            return "space"
+        }
+        '0'...'9' => {
+            return "digit"
+        }
+        'a'...'z', 'A'...'Z', '_' => {
+            return "name"
+        }
+        else => {
+            return "other"
+        }
+    }
+}
+
+fn depth(k: i16) i64 {
+    switch (k) {
+        OPEN => {
+            return 2
+        }
+        CLOSE, CLOSE + 1...CLOSE + 8 => {
+            return 1
+        }
+        else => {
+            return 0
+        }
+    }
+}
+
+fn main(io: Io) void {
+    io.print(class(' '), " ", class('7'), " ", class('q'), " ", class('#'))
+    io.print(depth(1), " ", depth(5), " ", depth(-3))
+}
+```
+
+```egg
+// error: E127
+fn main() i64 {
+    const x: u8 = 3
+    switch (x) {
+        1, 2 => {
+            return 1
+        }
+        0...3 => {
+            return 2
+        }
+        else => {
+            return 0
         }
     }
 }
