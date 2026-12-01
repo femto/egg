@@ -3846,6 +3846,7 @@ module Egg
     end
 
     def generate(roots = [@checker.main_sig], comptime = nil)
+      @comptime_program = !comptime.nil?
       @checker.erase_distinct
       @by_c_name = @checker.concrete.to_h { |sig| [sig.c_name, sig] }
       @wanted = []
@@ -4805,8 +4806,11 @@ module Egg
     # once, whose buffers point at static arrays of their elements. Nothing
     # frees, moves or changes it (own.rb), so the arrays are const: a
     # write that got past the checks (through a pointer) faults instead
-    # of changing what every use reads. Its C name.
+    # of changing what every use reads (the arrays are in read-only memory
+    # on every target Egg builds for; safe Egg cannot reach them to write,
+    # E105). Its C name.
     def static_const(c)
+      return comptime_static(c) if @comptime_program
       # By the comptime expression: const B2 = B names the same data.
       @statics ||= {}.compare_by_identity
       return @statics[c.lit] if @statics.key?(c.lit)
@@ -4817,6 +4821,27 @@ module Egg
       init = static_init(c.lit.info[:lit], c.ty, name)
       @statics_text << "static #{c_type(c.ty)} #{name} = #{init};\n"
       name
+    end
+
+    # Such a constant read by comptime code, in the comptime program,
+    # where it has no value yet: its function, run once on first use (each
+    # use borrows the same value), a call to it.
+    def comptime_static(c)
+      sig = c.lit.info[:sig]
+      @ct_statics ||= {}.compare_by_identity
+      unless @ct_statics.key?(c.lit)
+        name = "egg_ct_static_#{@ct_statics.length}"
+        @ct_statics[c.lit] = name
+        want(sig.c_name)
+        ct = c_type(c.ty)
+        get = if sig.ret.start_with?("!")
+                "{ #{c_type(sig.ret)} r = #{sig.c_name}(); if (r.err) #{helper('egg_panic')}(\"a comptime constant this one reads gave an error\"); v = r.value; }"
+              else
+                "v = #{sig.c_name}();"
+              end
+        @ct_put_text << "static #{ct} #{name}(void) {\n    static #{ct} v;\n    static bool made = false;\n    if (!made) { #{get} made = true; }\n    return v;\n}\n"
+      end
+      "#{@ct_statics[c.lit]}()"
     end
 
     # A C initializer, constant as a static's must be, of the comptime

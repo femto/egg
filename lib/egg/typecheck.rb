@@ -4959,6 +4959,8 @@ module Egg
         err("E118", "comptime gives the value of a !T itself, and an error is a compile error: write `comptime f()`, not `comptime (try f())` (nor a catch or orelse that returns)", e.line, e.col)
         return "error"
       end
+      # Before e is checked: a constant e reads, evaluated then, sets it too.
+      static = @static_const.equal?(e)
       @comptime_count = (@comptime_count || 0) + 1
       name = "comptime##{@comptime_count}"
       func = Func.new(name, [], nil, Block.new([]), e.line, e.col, nil, @mod.prefix)
@@ -4985,7 +4987,6 @@ module Egg
       func.body = Block.new([Return.new(e.expr, e.line, e.col)])
       @concrete << sig
       result = t.start_with?("!") ? @types[t].inner : t
-      static = @static_const.equal?(e)
       unless comptime_value?(result, true)
         err("E159", "a comptime value is a number, bool, str, enum, Buf, or a struct, union, array or optional of those (not #{result}): it must be written into the program as it is", e.line, e.col)
         return "error"

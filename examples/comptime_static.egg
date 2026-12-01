@@ -8,6 +8,7 @@
 // expect: hello! 6
 // expect: 9 9
 // expect: id 7
+// expect: 17 2
 uses alloc, io
 
 const map = @import("std/map")
@@ -118,6 +119,22 @@ fn ids(a: Allocator) Buf(NodeId) {
     return b
 }
 
+// Comptime code may read another such constant, even one declared
+// later: in the comptime program it is made once, on first use.
+fn plus_one(a: Allocator, b: Buf(i64)) Buf(i64) {
+    var c: Buf(i64) = .empty
+    for (b) |x| {
+        a.push(&c, x + 1)
+    }
+    return c
+}
+
+fn last(b: Buf(i64)) i64 {
+    return b[@len(b) - 1]
+}
+
+const LAST = comptime last(PLUS)
+const PLUS = comptime plus_one(@comptimeAllocator(), SQUARES)
 const SQUARES = comptime squares(@comptimeAllocator())
 const ENTRIES = comptime entries(@comptimeAllocator())
 const TREE = comptime tree(@comptimeAllocator())
@@ -156,4 +173,5 @@ fn main(io: Io) void {
     io.print(TEXT.bytes[0..6], " ", TEXT.len())
     io.print(SAME[3], " ", SQUARES[3])
     io.print("id ", @as(u32, IDS[0]))
+    io.print(LAST, " ", PLUS[1])
 }

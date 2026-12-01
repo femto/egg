@@ -1313,19 +1313,21 @@ module Egg
 
     def static_moved(e, line, col)
       r = e
-      r = r.obj while r.is_a?(Field) || r.is_a?(Index)
-      r = e if static_const?(e)
+      r = r.obj until static_const?(r) || !(r.is_a?(Field) || r.is_a?(Index))
       what = r.equal?(e) ? "'#{place_text(e)}' is a comptime constant" : "'#{place_text(e)}' is part of the comptime constant '#{place_text(r)}'"
       err("E139", "#{what}, static data the program only reads; it cannot be moved or freed. Borrow it, or copy what you need", line, col)
     end
 
     def moved_out(e, line, col)
-      # SQ.items, T.kids[0]: part of a static constant.
+      # SQ.items, T.kids[0], m.T.items: part of a static constant.
       r = e
-      r = r.obj while r.is_a?(Field) || r.is_a?(Index)
-      if static_const?(r) || static_const?(e)
-        static_moved(e, line, col)
-        return
+      while true
+        if static_const?(r)
+          static_moved(e, line, col)
+          return
+        end
+        break unless r.is_a?(Field) || r.is_a?(Index)
+        r = r.obj
       end
       holder = shared_holder(e)
       unless holder.nil?

@@ -1897,7 +1897,8 @@ compiled: nothing allocates it when the program starts, and nothing
 frees it. It is only borrowed: it can be read, indexed, looped over and
 passed to plain parameters, and its plain methods called, but not
 changed (E105), nor moved or freed, nor any part of it (E139: `a.free`,
-a `sink` parameter or `sink self` method, `var b = NAME`, a return). Its
+a `sink` parameter or `sink self` method, `var b = NAME`, a return).
+Comptime code may read one too, as the program does. Its
 buffers' elements are read-only memory. A map made in comptime code hashes
 under a key fixed for every build rather than one chosen when the
 program runs, so the program finds its keys; since no key can be added
@@ -2016,7 +2017,9 @@ fn main(a: Allocator) void {
 ```
 
 `examples/comptime.egg` is the tested version of this, with floats,
-optionals, unions, buffers, a tree, maps and an owned struct.
+optionals and unions; `examples/comptime_static.egg` has static data:
+buffers, a tree, a map, an owned struct, and a constant comptime code
+reads.
 
 ## 15. Builtins
 
