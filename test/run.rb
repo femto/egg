@@ -1243,6 +1243,21 @@ def check_stdin(dir)
   report($?.exitstatus == 1 && File.read(out_path).include?("error: IoFailed"), "reading a closed standard input is IoFailed", File.read(out_path))
 end
 
+# A comptime program that cannot be started (a noexec temporary directory,
+# here a "compiler" that writes a file nobody may run) is E160, not an
+# exception out of eggc.
+def check_comptime_unrunnable(dir)
+  if Gem.win_platform?
+    puts "  skip  a comptime program that cannot be run (no sh)"
+    return
+  end
+  cc = File.join(dir, "noexec_cc")
+  File.write(cc, "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then shift; echo x > \"$1\"; chmod -x \"$1\"; fi; shift; done\n")
+  File.chmod(0o755, cc)
+  out, status = Open3.capture2e({ "CC" => cc }, *eggc_command, "check", File.join(ROOT, "examples/comptime.egg"))
+  report(!status.success? && out.include?("error[E160]: the comptime program could not be run"), "a comptime program that cannot be run is E160", out)
+end
+
 # Paths and arguments are UTF-8 on every system: Windows would otherwise
 # read them in its ANSI code page, whatever that is on the machine.
 def check_utf8(dir)
@@ -2236,6 +2251,7 @@ Dir.mktmpdir do |dir|
   check_locale(dir)
   check_stdin(dir)
   check_utf8(dir)
+  check_comptime_unrunnable(dir)
   check_lsp_char
   check_lsp_modules
   check_lsp_cross_file

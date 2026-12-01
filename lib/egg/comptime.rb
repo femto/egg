@@ -123,7 +123,11 @@ module Egg
         # too long (Timeout alone would leave it running).
         out_path = File.join(dir, "out")
         err_path = File.join(dir, "err")
-        pid = Process.spawn({ "EGG_HASH_SEED" => "1" }, exe, out: out_path, err: err_path)
+        begin
+          pid = Process.spawn({ "EGG_HASH_SEED" => "1" }, exe, out: out_path, err: err_path)
+        rescue SystemCallError => e
+          return [nil, "the comptime program could not be run: #{e.message}"]
+        end
         deadline = Time.now + TIMEOUT
         status = nil
         while status.nil?
