@@ -4100,6 +4100,30 @@ module Egg
 
     # A MultiArrayList(T)'s columns live in one block, each at a 16-byte boundary (as
     # aligned as malloc's result), in the order of T's fields.
+    # One line per column of a MultiArrayList's function. A while loop,
+    # not a block over cols: under Spinel 96eed567f a local that a block
+    # captures inside emit_soa_fns's own block (re-made on each of its
+    # iterations) was not kept alive by the GC, and the native eggc
+    # crashed when a collection hit there.
+    def soa_col_text(cols, kind)
+      text = +""
+      i = 0
+      while i < cols.length
+        f = cols[i][0]
+        text << case kind
+                when :copy then "        memcpy(p + o#{i}, s->f_#{f}, (size_t)s->len * sizeof(*s->f_#{f}));\n"
+                when :place then "    s->f_#{f} = (#{c_type(cols[i][1])} *)(void *)(p + o#{i});\n"
+                when :push then "    s->f_#{f}[s->len] = v.f_#{f};\n"
+                when :get then "    v.f_#{f} = s.f_#{f}[i];\n"
+                when :set then "    s->f_#{f}[i] = v.f_#{f};\n"
+                when :move_last then "    s->f_#{f}[i] = s->f_#{f}[s->len];\n"
+                else raise "codegen: unknown MultiArrayList column line #{kind}"
+                end
+        i += 1
+      end
+      text
+    end
+
     def emit_soa_fns(out)
       return if @soa_fns.empty?
       defs = @soa_fns.map do |(t, kind), name|
@@ -4108,29 +4132,32 @@ module Egg
         cols = soa_columns(t)
         sig, body = case kind
                     when :grow
-                      offs = ["0"]
-                      cols.each_with_index { |(f, _), i| offs << "#{helper('egg_soa_col')}(o#{i}, cap, sizeof(*s->f_#{f}))" }
-                      text = +""
-                      offs.each_with_index { |o, i| text << "    size_t o#{i} = #{o};\n" }
+                      col = helper("egg_soa_col")
+                      text = +"    size_t o0 = 0;\n"
+                      i = 0
+                      while i < cols.length
+                        text << "    size_t o#{i + 1} = #{col}(o#{i}, cap, sizeof(*s->f_#{cols[i][0]}));\n"
+                        i += 1
+                      end
                       text << "    char *p = (char *)malloc(o#{cols.length} | (size_t)(o#{cols.length} == 0));\n"
                       text << "    if (p == NULL) egg_panic(\"out of memory\");\n"
                       text << "    if (s->len > 0) {\n"
-                      cols.each_with_index { |(f, _), i| text << "        memcpy(p + o#{i}, s->f_#{f}, (size_t)s->len * sizeof(*s->f_#{f}));\n" }
+                      text << soa_col_text(cols, :copy)
                       text << "    }\n    free(s->f_#{cols[0][0]});\n"
-                      cols.each_with_index { |(f, ft), i| text << "    s->f_#{f} = (#{c_type(ft)} *)(void *)(p + o#{i});\n" }
+                      text << soa_col_text(cols, :place)
                       text << "    s->cap = cap;\n"
                       ["void #{name}(#{s} *s, int64_t cap)", text]
                     when :push
                       text = "    if (s->len == s->cap) #{soa_fn(:grow, t)}(s, s->cap < 2 ? 4 : #{helper('egg_mul')}(s->cap, 2));\n"
-                      cols.each { |f, _| text += "    s->f_#{f}[s->len] = v.f_#{f};\n" }
+                      text += soa_col_text(cols, :push)
                       ["void #{name}(#{s} *s, #{el} v)", "#{text}    s->len++;\n"]
                     when :get
                       text = "    #{el} v;\n    #{helper('egg_index')}(i, s.len);\n"
-                      cols.each { |f, _| text += "    v.f_#{f} = s.f_#{f}[i];\n" }
+                      text += soa_col_text(cols, :get)
                       ["#{el} #{name}(#{s} s, int64_t i)", "#{text}    return v;\n"]
                     when :set
                       text = "    #{helper('egg_index')}(i, s->len);\n"
-                      cols.each { |f, _| text += "    s->f_#{f}[i] = v.f_#{f};\n" }
+                      text += soa_col_text(cols, :set)
                       ["void #{name}(#{s} *s, int64_t i, #{el} v)", text]
                     when :pop
                       opt = c_type("?#{@types[t].elem}")
@@ -4140,12 +4167,12 @@ module Egg
                     when :replace
                       # The old element out (get checks i), v in.
                       text = "    #{el} r = #{soa_fn(:get, t)}(*s, i);\n"
-                      cols.each { |f, _| text += "    s->f_#{f}[i] = v.f_#{f};\n" }
+                      text += soa_col_text(cols, :set)
                       ["#{el} #{name}(#{s} *s, int64_t i, #{el} v)", "#{text}    return r;\n"]
                     when :swap_remove
                       # Element i out (get checks i), the last one into its place.
                       text = "    #{el} r = #{soa_fn(:get, t)}(*s, i);\n    s->len--;\n"
-                      cols.each { |f, _| text += "    s->f_#{f}[i] = s->f_#{f}[s->len];\n" }
+                      text += soa_col_text(cols, :move_last)
                       ["#{el} #{name}(#{s} *s, int64_t i)", "#{text}    return r;\n"]
                     end
         [sig, body]
