@@ -2669,6 +2669,14 @@ module Egg
           mark_mutated(obj.name, lookup(obj.name))
         end
         e.ty = index_type(t, line, col)
+        # An element that owns buffers is changed in what it owns: for a
+        # closure that is a change of the whole, as for a loop over it.
+        unless @frames.empty? || !owned?(e.ty) || (root = root_name(obj)).nil? || (ri = lookup(root)).nil?
+          saved_elem = @elem_write
+          @elem_write = false
+          mark_mutated(root, ri)
+          @elem_write = saved_elem
+        end
         e.info = { len: @types[t]&.len }
         e.ty
       in Deref[expr: ptr, line:, col:]

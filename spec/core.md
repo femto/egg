@@ -3236,8 +3236,9 @@ function only. A named function goes anywhere a closure does.
 The variables a closure uses are checked where it is used, made, called or
 passed on: an owned one must still be owned there, and one it changes is
 changed there, as by an inout argument, so the closure cannot grow a
-buffer a `for` loop is iterating or a slice is viewing (E137, E149); one
-that only writes elements may. No other argument of the same call may be a
+buffer a `for` loop is iterating or a slice is viewing (E137, E149). One
+that only writes plain elements may run inside a loop over them, as the
+same write may, but not while a slice of them is used later (E149). No other argument of the same call may be a
 variable it changes, nor one passed as inout be a variable it uses or that
 a slice it uses views (E117). A closure that calls another uses what that
 one uses. Inside the

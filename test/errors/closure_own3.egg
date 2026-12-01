@@ -1,0 +1,34 @@
+// A closure writing an element that owns buffers changes the whole for a
+// loop over it; one writing plain elements still may not while a slice of
+// them is used later.
+// error: E137 @21
+// error: E149 @30
+uses alloc
+
+const Bag = struct {
+    items: Buf(i64)
+}
+
+fn run(f: fn() void) void {
+    f()
+}
+
+fn main(a: Allocator) void {
+    var bags: Buf(Bag) = .empty
+    defer a.free(bags)
+    a.push(&bags, Bag{ .items = .empty })
+    for (bags) |b| {
+        run(fn() void {
+            a.push(&bags[0].items, 1)
+        })
+        _ = @len(b.items)
+    }
+    var xs: Buf(i64) = .empty
+    defer a.free(xs)
+    a.push(&xs, 1)
+    const s = xs[0..]
+    run(fn() void {
+        xs[0] = 2
+    })
+    _ = s[0]
+}

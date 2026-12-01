@@ -473,10 +473,11 @@ module Egg
         next unless owned?(t) && @decl.key?(name)
         use(name, line, col, true)
         check_read_path(name, name, line, col)
-        # Writing elements only neither moves nor resizes it.
-        next unless written == true
-        check_iterated(name, line, col, "changed by a closure")
+        next unless written
         check_slices(name, line, col, "changed by a closure")
+        # Writing elements only neither moves nor resizes it: a loop over
+        # it may run the closure, as it may make the same write.
+        check_iterated(name, line, col, "changed by a closure") if written == true
       end
     end
 
