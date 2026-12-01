@@ -221,7 +221,7 @@ module Egg
     # Prefixes of generated C names.
     C_PREFIXES = %w[egg_ fn_ ty_ v_ f_ m_ _t].freeze
 
-    attr_reader :diagnostics, :types, :type_order, :concrete, :error_names, :main_sig, :modules, :externs, :comptimes
+    attr_reader :diagnostics, :types, :type_order, :concrete, :error_names, :main_sig, :modules, :externs, :comptimes, :closures
 
     def initialize(program)
       @program = program
@@ -246,6 +246,9 @@ module Egg
       @tenv = {}
       @this = nil
       @current = nil
+      @frames = []         # closures being checked, innermost last (check_fn_lit)
+      @closures = []       # [FnLit, its Sig] for the ownership check, in order
+      @closure_caps = {}.compare_by_identity # VarInfo of a closure local -> its captures
       @loop_depth = 0
       @registering = 0     # depth of register_decl calls under way
       @elem_checks = []    # E141 checks waiting for those to finish
@@ -814,7 +817,9 @@ module Egg
           elsif owned_err?(t)
             err("E133", "a parameter cannot be a #{t}; unwrap it with #{unwrap_how(t)} and pass the #{@types[t].inner}", p.line, p.col)
             t = "error"
-          elsif p.mode == "sink" && t != "error" && !owned?(t) && (sig.tenv.nil? || sig.tenv.empty?)
+          elsif p.mode == "sink" && t != "error" && !owned?(t) && @types[t]&.kind != :fn && (sig.tenv.nil? || sig.tenv.empty?)
+            # A sink function parameter may be kept: it takes only a named
+            # function, never a closure.
             # In a generic instance T may or may not own something.
             err("E145", "'sink' takes ownership, but #{t} owns nothing; remove 'sink' (a plain parameter reads it)", p.line, p.col)
           end
@@ -1186,7 +1191,7 @@ module Egg
         end
         # As in a function: T may or may not own something in a generic one.
         known = @registering.zero? && (@tenv.nil? || @tenv.empty?) && !generic_instance?
-        wasted = known ? params.each_index.find { |i| t.modes[i] == "sink" && !owned?(params[i]) } : nil
+        wasted = known ? params.each_index.find { |i| t.modes[i] == "sink" && !owned?(params[i]) && @types[params[i]]&.kind != :fn } : nil
         unless wasted.nil?
           err("E145", "'sink' takes ownership, but #{params[wasted]} owns nothing; remove 'sink'", line, col)
           return "error"
@@ -1956,7 +1961,7 @@ module Egg
         runtime = f.params.reject { |p| p.mode == "comptime" }
         runtime.each_with_index do |p, i|
           t, mode = sig.params[i]
-          declare(p.name, VarInfo.new(t, mode == "inout", false, false, p.line, p.col, true, mode == "inout", mode == "sink"))
+          declare(p.name, VarInfo.new(param_var_type(t, mode), mode == "inout", false, false, p.line, p.col, true, mode == "inout", mode == "sink"))
         end
         f.params.each do |p|
           next unless p.mode == "comptime"
@@ -1971,6 +1976,95 @@ module Egg
         @scopes = []
       end
     end
+
+    # The result type and the name of the function or closure whose body
+    # is being checked: return, try and errdefer act on it.
+    def cur_ret
+      @frames.empty? ? @current.ret : @frames.last[:ret]
+    end
+
+    def cur_fn_name
+      @frames.empty? ? "function '#{@current.func.name}'" : "the closure on line #{@frames.last[:line]}"
+    end
+
+    # A closure: a function value that may use the locals around it, as
+    # places (it reads and writes the variables themselves). It is
+    # second-class, as a slice is: its type, `closure fn(...) R`, fits only a
+    # function parameter (which borrows it) and a local const, so it never
+    # outlives the variables it uses.
+    def check_fn_lit(e)
+      e.info ||= {}
+      modes = e.params.map(&:mode)
+      e.params.each do |p|
+        err("E125", "a closure cannot take a comptime parameter; write a generic function", p.line, p.col) if p.mode == "comptime"
+      end
+      pts = e.params.map { |p| resolve_type(p.type, p.line, p.col) }
+      ret = resolve_type(e.ret, e.line, e.col)
+      return "error" if pts.include?("error") || ret == "error" || modes.include?("comptime")
+      ft = fn_type(pts, ret, modes)
+      @scopes << {}
+      e.params.each_with_index do |p, i|
+        mode = modes[i]
+        declare(p.name, VarInfo.new(param_var_type(pts[i], mode), mode == "inout", false, false, p.line, p.col, true, mode == "inout", mode == "sink"))
+      end
+      frame = { base: @scopes.length - 1, caps: {}, ret: ret, line: e.line }
+      @frames << frame
+      saved_loops = @loop_depth
+      @loop_depth = 0
+      begin
+        check_block(e.body)
+      ensure
+        @loop_depth = saved_loops
+        @frames.pop
+      end
+      params = @scopes.pop
+      if ret != "void" && ret != "!void" && !block_returns?(e.body)
+        err("E107", "the closure can reach its end without returning #{ret}", e.line, e.col)
+      end
+      e.info[:unused] = params.select { |_, info| !info.used }.keys
+      e.info[:captures] = frame[:caps].map { |n, (info, written)| [n, info.type, written] }
+      e.info[:fn_type] = ft
+      func = Func.new("closure", e.params, e.ret, e.body, e.line, e.col, nil, @current.func.mod)
+      sig = Sig.new("closure on line #{e.line}", pts.zip(modes), ret, func, nil, @tenv, nil, nil, true, {}, [])
+      @closures << [e, sig]
+      closure_type(ft)
+    end
+
+    # A parameter's type inside its function: a function parameter only
+    # borrows what it is given, which may be a closure.
+    def param_var_type(t, mode)
+      mode.nil? && @types[t]&.kind == :fn ? closure_type(t) : t
+    end
+
+    def closure_type(ft)
+      canon = "closure #{ft}"
+      register(canon, :closure, nil, nil).inner = ft
+      canon
+    end
+    public :closure_type
+
+    # The Sig of a closure, for code generation.
+    def closure_sig(e)
+      @closures.each { |c, sig| return sig if c.equal?(e) }
+      nil
+    end
+    public :closure_sig
+
+    def closure?(t)
+      @types[t]&.kind == :closure
+    end
+
+    # [name, type, written] for each variable a closure value uses: one
+    # written here, or a local naming one. nil for anything else (a
+    # function parameter's closure uses only its caller's variables).
+    def closure_caps(e)
+      case e
+      in FnLit then e.info&.[](:captures)
+      in Var then e.info&.[](:caps)
+      else nil
+      end
+    end
+    public :closure_caps
 
     # ---- statements ---------------------------------------------------
 
@@ -2046,9 +2140,15 @@ module Egg
         elsif owned_err?(ty)
           err("E133", "'#{name}' cannot hold a #{ty}; unwrap it right away with #{unwrap_how(ty)}", line, col)
           ty = "error"
+        elsif closure?(ty) && mutable
+          err("E116", "a closure is named by a local const, `const #{name} = fn(...) R { ... }`, not a var", line, col)
+          ty = "error"
         end
         stmt.ty = ty
-        declare(name, VarInfo.new(ty, mutable, false, false, line, col, false, false, false, slice_view_sources(ty, value)))
+        var_info = VarInfo.new(ty, mutable, false, false, line, col, false, false, false, slice_view_sources(ty, value))
+        caps = closure_caps(value)
+        @closure_caps[var_info] = caps unless caps.nil?
+        declare(name, var_info)
       in Assign[name:, value:, line:, col:, target:]
         if target.nil?
           info = lookup(name)
@@ -2063,7 +2163,7 @@ module Egg
               what = info.param ? "parameter" : "constant"
               err("E105", "cannot assign to #{what} '#{name}'", line, col)
             else
-              info.mutated = true
+              mark_mutated(name, info)
               info.used = true if info.borrow # writing through it is its use
               expect_type(info.type, vt, value)
             end
@@ -2130,15 +2230,15 @@ module Egg
       in Continue[line:, col:]
         err("E126", "'continue' outside a loop", line, col) if @loop_depth.zero?
       in Return[value:, line:, col:]
-        ret = @current.ret
+        ret = cur_ret
         if value.nil?
           if ret != "void" && ret != "!void" && ret != "error"
-            err("E103", "function '#{@current.func.name}' must return #{ret}", line, col)
+            err("E103", "#{cur_fn_name} must return #{ret}", line, col)
           end
         else
           if ret == "void"
             check_expr(value)
-            err("E103", "function '#{@current.func.name}' returns void and cannot return a value", line, col)
+            err("E103", "#{cur_fn_name} returns void and cannot return a value", line, col)
           elsif !slice_in(ret).nil?
             vt = slice_expr?(value) ? check_slice_arg(value, ret) : check_expr(value, ret)
             expect_type(ret, vt, value)
@@ -2150,11 +2250,11 @@ module Egg
         end
       in Defer[expr:, err:, line:, col:]
         what = err ? "errdefer" : "defer"
-        if err && !@current.ret.start_with?("!") && @current.ret != "error"
-          if @current.func.name.start_with?("comptime#")
+        if err && !cur_ret.start_with?("!") && cur_ret != "error"
+          if @frames.empty? && @current.func.name.start_with?("comptime#")
             err("E118", "'errdefer' runs when a function returns an error, and a comptime expression is not one; use defer", line, col)
           else
-            err("E118", "'errdefer' runs when the function returns an error, but '#{@current.func.name}' returns #{@current.ret}; use defer", line, col)
+            err("E118", "'errdefer' runs when the function returns an error, but #{cur_fn_name} returns #{cur_ret}; use defer", line, col)
           end
         end
         t = check_expr(expr)
@@ -2528,7 +2628,7 @@ module Egg
           what = info.param ? "parameter" : info.borrow ? "shared borrow" : "constant"
           err("E105", "cannot #{verb} #{what} '#{name}'#{info.borrow ? "; borrow it with `inout #{name} = &...`" : ""}", line, col)
         else
-          info.mutated = true
+          mark_mutated(name, info)
         end
         info.used = true if info.borrow # writing through it is its use
         e.ty = info.type
@@ -2549,7 +2649,7 @@ module Egg
         elsif t.start_with?("[]") && !writable
           err("E105", "cannot #{verb} an element of a read-only slice; declare the parameter `inout #{root_name(obj) || 'xs'}: #{t}` and pass &x[lo..hi], or name it with `inout s = &x[lo..hi]`", line, col)
         elsif writable
-          lookup(obj.name).mutated = true
+          mark_mutated(obj.name, lookup(obj.name))
         end
         e.ty = index_type(t, line, col)
         e.info = { len: @types[t]&.len }
@@ -2606,7 +2706,7 @@ module Egg
         err("E105", "cannot lend a mutable slice of a read-only slice", s.line, s.col)
         return(s.ty = "error")
       end
-      lookup(obj.name).mutated = true if info.kind == :slice
+      mark_mutated(obj.name, lookup(obj.name)) if info.kind == :slice
       s.info[:len] = info.len
       canon = "[]#{info.elem}"
       register(canon, :slice, s.line, s.col).elem = info.elem
@@ -2712,6 +2812,10 @@ module Egg
           end
           e.info[:local] = true
           e.info[:inout] = info.inout
+          if closure?(info.type)
+            e.info[:closure] = true
+            e.info[:caps] = @closure_caps[info] || []
+          end
           return info.type
         end
         q = qualify(name)
@@ -2883,8 +2987,8 @@ module Egg
           err("E118", "'try' needs an error union (!T), found #{t}", line, col)
           return "error"
         end
-        unless @current.ret.start_with?("!")
-          err("E118", "'try' can only be used in a function that returns !T; '#{@current.func.name}' returns #{@current.ret}", line, col)
+        unless cur_ret.start_with?("!")
+          err("E118", "'try' can only be used in a function that returns !T; #{cur_fn_name} returns #{cur_ret}", line, col)
         end
         @types[t].inner
       in Catch[expr:, fallback:, line:, col:, capture:]
@@ -2959,6 +3063,8 @@ module Egg
           return "error"
         end
         inner
+      in FnLit
+        check_fn_lit(e)
       in NullLit[line:, col:]
         t = expected
         t = @types[t].inner if !t.nil? && @types[t]&.kind == :err
@@ -3392,6 +3498,11 @@ module Egg
     # f(args) where f is a local of function type.
     def check_indirect_call(e, info, args, written, line, col)
       ft = @types[info.type]
+      if ft&.kind == :closure
+        e.info[:closure] = true
+        e.info[:caps] = @closure_caps[info] || []
+        ft = @types[ft.inner]
+      end
       info.used = true
       unless ft&.kind == :fn
         args.each { |a| check_expr(a) }
@@ -3998,11 +4109,15 @@ module Egg
           check_borrowed(a, at) if mode.nil? && !empty_value?(a)
           if pt.start_with?("[]") && (@types[at]&.kind == :array)
             err("E103", "expected #{pt}, found #{at}; pass a slice of it: x[0..]", a.line, a.col)
+          elsif closure?(at) && @types[at].inner == pt && mode.nil? && sig.func&.ext.nil?
+            # A function parameter borrows a closure for the call.
+            nil
           else
             expect_type(pt, at, a)
           end
         end
       end
+      check_closure_args(args, inout_roots)
       # Exclusivity: a variable passed as inout may not appear anywhere else
       # in the same call, so the callee never sees two views of it.
       others = receivers + args
@@ -4024,6 +4139,25 @@ module Egg
         clash = others.find { |o| !o.equal?(a) && mentions_path?(o, path) }
         next if clash.nil?
         err("E117", "'#{path}' is moved into this call and also used by another argument of the same call", a.line, a.col)
+      end
+    end
+
+    # A closure argument uses its variables while the callee runs: no other
+    # argument may be one it writes, and none passed as inout one it uses.
+    def check_closure_args(args, inout_roots)
+      args.each do |a|
+        caps = closure_caps(a)
+        next if caps.nil?
+        caps.each do |name, _, written|
+          inout_roots.each do |path, r|
+            next unless path.split(".").first == name
+            err("E117", "'#{name}' is passed as inout and also used by the closure passed to the same call", r.line, r.col)
+          end
+          next unless written
+          # An inout one is reported above.
+          clash = args.find { |o| !o.equal?(a) && closure_caps(o).nil? && !o.is_a?(AddrOf) && mentions_path?(o, name) }
+          err("E117", "'#{name}' is changed by the closure passed to this call and also used by another argument of the same call", clash.line, clash.col) unless clash.nil?
+        end
       end
     end
 
@@ -5453,6 +5587,15 @@ module Egg
 
     def expect_type(want, got, node)
       return if fits?(want, got)
+      if closure?(got)
+        param = node.is_a?(Var) && @scopes.any? { |sc| sc[node.name]&.param }
+        if param
+          err("E116", "parameter '#{node.name}' only borrows its function, which may be a closure; to keep it, declare it `sink #{node.name}: #{@types[got].inner}` (which takes a named function)", node.line, node.col)
+        else
+          err("E116", "a closure cannot be kept as a #{want}: it is only called, passed to a function parameter (which borrows it), or named by a local const", node.line, node.col)
+        end
+        return
+      end
       err("E103", "expected #{want}, found #{got}", node.line, node.col)
     end
 
@@ -5490,7 +5633,11 @@ module Egg
       # them).
       q = qualify(name)
       own = @mod.names.include?(name) && (@sigs.key?(q) || @generic_fns.key?(q) || @type_fns.key?(q) || @decls.key?(q) || @consts.key?(q))
-      if lookup(name) || own || @mod.aliases.key?(name)
+      frames = @frames
+      @frames = []
+      shadows = lookup(name)
+      @frames = frames
+      if shadows || own || @mod.aliases.key?(name)
         err("E106", "'#{name}' shadows an existing declaration", info.line, info.col)
       end
       @scopes.last[name] = info
@@ -5500,10 +5647,26 @@ module Egg
       i = @scopes.length - 1
       while i >= 0
         info = @scopes[i][name]
-        return info unless info.nil?
+        unless info.nil?
+          note_capture(name, info, i)
+          return info
+        end
         i -= 1
       end
       nil
+    end
+
+    # A name found in scope i, outside a closure being checked, is one the
+    # closure captures (and so does each closure around it inside i).
+    def note_capture(name, info, i)
+      return if @frames.empty? || info.type == "type"
+      @frames.each { |f| f[:caps][name] ||= [info, false] if i < f[:base] }
+    end
+
+    # x is assigned or written through: a closure that captures it writes it.
+    def mark_mutated(name, info)
+      info.mutated = true
+      @frames.each { |f| f[:caps][name][1] = true if f[:caps].key?(name) }
     end
 
     def err(code, msg, line, col)

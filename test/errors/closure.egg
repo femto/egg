@@ -1,0 +1,72 @@
+// error: E116 @21
+// error: E116 @25
+// error: E116 @41
+// error: E116 @44
+// error: E117 @58
+// error: E126 @62
+// error: E107 @64
+uses alloc
+
+const Holder = struct {
+    f: fn(i64) bool
+}
+
+fn each(xs: []i64, f: fn(i64) void) void {
+    for (xs) |x| {
+        f(x)
+    }
+}
+
+fn keep(f: fn(i64) bool) Holder {
+    return Holder{ .f = f }
+}
+
+fn give(f: fn(i64) bool) fn(i64) bool {
+    return f
+}
+
+fn store(sink f: fn(i64) bool) Holder {
+    return Holder{ .f = f }
+}
+
+fn both(f: fn(i64) void, n: i64) void {
+    f(n)
+}
+
+fn touch(inout n: i64, f: fn(i64) void) void {
+    f(n)
+}
+
+fn main(a: Allocator) void {
+    var g = fn(x: i64) bool {
+        return x > 0
+    }
+    _ = store(fn(x: i64) bool {
+        return x > 0
+    })
+    var xs: Buf(i64) = .empty
+    defer a.free(xs)
+    each(xs[0..], fn(x: i64) void {
+        a.free(xs)
+    })
+    for (xs) |x| {
+        each([1]i64{ x }[0..], fn(y: i64) void {
+            a.push(&xs, y)
+        })
+    }
+    var n: i64 = 0
+    touch(&n, fn(y: i64) void {
+        n = n + y
+    })
+    each(xs[0..], fn(x: i64) void {
+        break
+    })
+    const h = fn(x: i64) i64 {
+        if (x > 0) {
+            return 1
+        }
+    }
+    _ = h
+    _ = g
+    _ = both
+}

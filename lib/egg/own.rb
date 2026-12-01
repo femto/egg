@@ -84,11 +84,13 @@ module Egg
       while true
         @grew = false
         @checker.concrete.each { |sig| check_func(sig) }
+        @checker.closures.each { |e, sig| check_func(sig, e) }
         break unless @grew
       end
       @diags = []
       @seen = {}
       @checker.concrete.each { |sig| check_func(sig) }
+      @checker.closures.each { |e, sig| check_func(sig, e) }
       @diags
     end
 
@@ -98,7 +100,10 @@ module Egg
       @checker.owned?(t)
     end
 
-    def check_func(sig)
+    # closure: the FnLit whose body sig is, checked as a function of its
+    # own: the owned variables it captures are borrowed there, so it may
+    # read and change them but not move or free them.
+    def check_func(sig, closure = nil)
       @sig = sig
       @file = @checker.modules[sig.func.mod || ""].file
       @frames = [Frame.new([], [], [])]
@@ -125,6 +130,11 @@ module Egg
         kind = { "inout" => :inout, "sink" => :param }.fetch(mode, :bparam)
         @param_index[p.name] = i
         declare(p.name, kind, p.line, p.col, t) if owned?(t)
+      end
+      (closure&.info&.[](:captures) || []).each do |name, t, _|
+        next unless owned?(t)
+        declare(name, :borrowed, closure.line, closure.col, t)
+        @borrowed[name] = [nil, "the closure on line #{closure.line} only borrows it from the function around it"]
       end
       walk_stmts(sig.func.body.stmts)
       leave(0, false, nil, nil, "when '#{sig.func.name}' ends") unless @st.nil?
@@ -452,6 +462,19 @@ module Egg
         next if through.include?(name)
         next unless viewed.any? { |v| overlap?(v, path) } && live?(name, depth)
         slice_err("'#{path}' cannot be #{what} here: the #{kind == :borrow ? "borrow" : "slice"} '#{name}' of it is used later", line, col)
+      end
+    end
+
+    # A closure is used here (made, called or passed on): it reads the
+    # owned variables it captures, which must not have been moved, and
+    # changes the ones it writes, as an inout argument would.
+    def closure_use(caps, line, col)
+      (caps || []).each do |name, t, written|
+        next unless owned?(t) && @decl.key?(name)
+        use(name, line, col, true)
+        next unless written
+        check_iterated(name, line, col, "changed by a closure")
+        check_slices(name, line, col, "changed by a closure")
       end
     end
 
@@ -948,6 +971,8 @@ module Egg
         @read_whole = e.obj if e.is_a?(Field) # v.f does not read all of v
       end
       case e
+      in FnLit[line:, col:] then closure_use(e.info[:captures], line, col)
+      in Var[name:, line:, col:, info: { caps: Array => caps }] then closure_use(caps, line, col)
       in Var[name:, line:, col:]
         if @decl.key?(name)
           use(name, line, col, borrow) if owned?(e.ty)
@@ -973,7 +998,9 @@ module Egg
           walk(rhs)
         end
       # info[:args]: the runtime arguments, without a generic call's types.
-      in Call[args:, info:] then walk_args(info&.[](:args) || args, info)
+      in Call[args:, info:, line:, col:]
+        walk_args(info&.[](:args) || args, info)
+        closure_use(info[:caps], line, col) unless info.nil? || info[:caps].nil?
       in MethodCall[obj:, line:, col:] if @checker.shared_get?(e)
         # s.get() lends the shared value: it may be read, not moved.
         if !borrow && owned?(e.ty)

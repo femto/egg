@@ -145,6 +145,8 @@ def bad_line_marks(c_source, src, path, skipped = [])
     # (String literals are blanked first, so a " else " in one does not count.)
     bare = prev.gsub(/"(?:\\.|[^"\\])*"/, '""')
     continued ||= (bare.match?(/\bif \(.*\)\z/) && !bare.include?(" else ")) || prev == "else" || text == "else" || text.start_with?("else if (")
+    # `})` ends a closure argument: the rest of its call's line.
+    continued ||= text.start_with?("})")
     # `uses`, `allow`, `@import`, `extern fn` and type alias lines declare,
     # and generate no code (an extern fn only a prototype). A const at
     # the top level, not indented, is an alias or a constant.

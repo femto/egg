@@ -95,6 +95,7 @@ postfix     = primary , { "." , IDENT , [ args ]            (* field, method cal
 struct_lit  = "{" , { NL } , { "." , IDENT , "=" , expr , [ "," ] , { NL } } , "}" ;
 primary     = INT | FLOAT | STRING | CHAR | "true" | "false" | "null"
             | "*" , type | "?" , type | fn_type     (* a type as a value: @ptrCast( *u8, p) *)
+            | "fn" , params , type , block          (* a closure: names its parameters *)
             | IDENT , [ args ]                      (* variable, call, type name *)
             | BUILTIN , args                        (* @len(...) ... *)
             | "@This" , "(" , ")"

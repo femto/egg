@@ -1,0 +1,49 @@
+// Closure parameters with modes, and captures of a big parameter, a
+// slice, a str, a loop variable and an optional's payload.
+// expect: 15
+// expect: 337
+uses io, alloc
+
+const Big = struct { a: i64, b: i64, c: i64, d: i64 }
+
+fn apply(n: i64, f: fn(inout i64) void) i64 {
+    var x = n
+    f(&x)
+    return x
+}
+
+fn take(a: Allocator, f: fn(sink Buf(i64)) i64) i64 {
+    var b: Buf(i64) = .empty
+    a.push(&b, 3)
+    return f(b)
+}
+
+fn run(f: fn() void) void {
+    f()
+}
+
+fn sum_with(big: Big, xs: []i64, name: str, a: Allocator) i64 {
+    var total: i64 = 0
+    var maybe: ?i64 = 4
+    maybe = 5
+    for (xs) |x| {
+        if (maybe) |m| {
+            run(fn() void {
+                total = total + x + big.d + m + @len(name)
+            })
+        }
+    }
+    const got = take(a, fn(sink b: Buf(i64)) i64 {
+        defer a.free(b)
+        return b[0] * 100
+    })
+    return total + got
+}
+
+fn main(io: Io, a: Allocator) void {
+    io.print(apply(5, fn(inout x: i64) void {
+        x = x * 3
+    }))
+    const xs = [2]i64{ 1, 2 }
+    io.print(sum_with(Big{ .a = 1, .b = 2, .c = 3, .d = 10 }, xs[0..], "ab", a))
+}
