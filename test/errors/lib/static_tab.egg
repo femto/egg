@@ -1,0 +1,14 @@
+// A module with a constant comptime made (comptime_static_module.egg).
+uses alloc
+
+const Hold = struct {
+    items: Buf(i64)
+}
+
+fn hold(a: Allocator) Hold {
+    var b: Buf(i64) = .empty
+    a.push(&b, 4)
+    return Hold{ .items = b }
+}
+
+const H = comptime hold(@comptimeAllocator())

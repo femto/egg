@@ -145,7 +145,7 @@ module Egg
                       egg_chan egg_chan_queue egg_chan_line egg_chan_get egg_chan_put egg_chan_line_close egg_chan_wait egg_chan_new egg_chan_free egg_chan_sender egg_chan_receiver egg_chan_send egg_chan_try_send egg_chan_recv egg_chan_recv_for
                       egg_chan_tx_close egg_chan_rx_close egg_select
                       egg_atomic_base egg_atomic_fetch_add egg_atomic_load egg_atomic_swap egg_atomic_cas egg_ref_retain egg_ref_release egg_atomic_new egg_atomic_add egg_atomic_close egg_shared_new
-                      egg_sip egg_sip_write egg_hash_key egg_hash_start egg_hash_bytes egg_hash_int
+                      egg_sip egg_sip_write egg_hash_key egg_hash_seed egg_hash_start egg_hash_bytes egg_hash_int
                       egg_cmap egg_cmap_hash egg_cmap_new egg_cmap_shard_of egg_cmap_find egg_cmap_insert egg_cmap_get egg_cmap_put egg_cmap_put_new egg_cmap_take egg_cmap_swap_if egg_cmap_add egg_cmap_count egg_cmap_each egg_cmap_order egg_cmap_close
                       egg_net_last egg_net_close egg_net_prep egg_net_start egg_net_addrinfo egg_net_recv
                       egg_net_timeout egg_sockaddr_port egg_net_port egg_addr_port egg_print_addr egg_net_resolve
@@ -1459,16 +1459,26 @@ module Egg
       # random source, or from EGG_HASH_SEED (a number) to make runs
       # repeat. Each map gets a seed of its own, a count, which with the
       # key gives its SipHash key; no seed changes what a program prints.
+      # A map made at comptime gets a negative seed, keyed without the
+      # process's key, so that the program finds its keys where the
+      # comptime program put them. That key is public, but the map is
+      # static data, read-only: no one can add keys that pile up in one
+      # place, and a lookup costs at most the longest run of occupied
+      # slots it was built with.
       "egg_hash_key" => <<~C,
         static uint64_t egg_hash_k[2];
-        static int64_t egg_hash_state; /* 0: not made, 1: being made, 2: made */
-        static int64_t egg_hash_seeds;
         static uint64_t egg_hash_mix(uint64_t x) {
             x += UINT64_C(0x9e3779b97f4a7c15);
             x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
             x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
             return x ^ (x >> 31);
         }
+      C
+      # Made with the first map: a program that only reads maps comptime
+      # made (static data) never needs the process's key.
+      "egg_hash_seed" => <<~C,
+        static int64_t egg_hash_state; /* 0: not made, 1: being made, 2: made */
+        static int64_t egg_hash_seeds;
         static void egg_hash_key_make(void) {
             if (egg_atomic_load(&egg_hash_state) == 2) return;
             if (egg_atomic_cas(&egg_hash_state, 0, 1) == 0) {
@@ -1488,14 +1498,23 @@ module Egg
         /* A new map's seed. */
         static int64_t egg_hash_seed(void) {
             egg_hash_key_make();
+        #ifdef EGG_COMPTIME
+            return -(egg_atomic_fetch_add(&egg_hash_seeds, 1) + 1);
+        #else
             return egg_atomic_fetch_add(&egg_hash_seeds, 1) + 1;
+        #endif
         }
       C
       # A SipHash keyed for a map's seed (apart from egg_hash_key: a map that
       # is made but never hashes a key needs only the seed).
       "egg_hash_start" => <<~C,
         static void egg_hash_start(egg_sip *s, int64_t seed) {
-            egg_sip_init(s, egg_hash_k[0] ^ egg_hash_mix((uint64_t)seed), egg_hash_k[1] + (uint64_t)seed);
+            uint64_t k0 = egg_hash_k[0], k1 = egg_hash_k[1];
+            if (seed < 0) { /* made at comptime: a key fixed for every build */
+                k0 = egg_hash_mix(1);
+                k1 = egg_hash_mix(k0);
+            }
+            egg_sip_init(s, k0 ^ egg_hash_mix((uint64_t)seed), k1 + (uint64_t)seed);
         }
       C
       # The hash of n bytes under a map's seed.
@@ -3688,10 +3707,10 @@ module Egg
                     "egg_ref_retain" => ["egg_atomic_fetch_add"], "egg_ref_release" => ["egg_atomic_fetch_add"],
                     "egg_atomic_new" => ["egg_buf_resize"], "egg_atomic_add" => ["egg_atomic_fetch_add"],
                     "egg_atomic_close" => ["egg_ref_release"], "egg_shared_new" => ["egg_buf_resize"],
-                    "egg_hash_key" => %w[egg_random_fill egg_atomic_load egg_atomic_cas egg_atomic_swap egg_atomic_fetch_add],
+                    "egg_hash_seed" => %w[egg_hash_key egg_random_fill egg_atomic_load egg_atomic_cas egg_atomic_swap egg_atomic_fetch_add],
                     "egg_hash_start" => %w[egg_sip egg_hash_key],
                     "egg_sip_write" => ["egg_sip"], "egg_hash_bytes" => %w[egg_hash_start egg_sip_write], "egg_hash_int" => ["egg_hash_start"],
-                    "egg_cmap" => ["egg_thread_base"], "egg_cmap_new" => %w[egg_cmap egg_buf_resize egg_hash_key],
+                    "egg_cmap" => ["egg_thread_base"], "egg_cmap_new" => %w[egg_cmap egg_buf_resize egg_hash_seed],
                     "egg_cmap_hash" => %w[egg_cmap egg_hash_bytes], "egg_cmap_order" => ["egg_buf_resize"],
                     "egg_cmap_shard_of" => ["egg_cmap"], "egg_cmap_find" => ["egg_cmap"],
                     "egg_cmap_insert" => %w[egg_cmap egg_buf_resize egg_atomic_fetch_add],
@@ -3823,11 +3842,13 @@ module Egg
     # comptime expressions, and main prints what each gives (ct_put).
     def generate_comptime(sigs)
       @ct_puts = {}
+      @ct_put_protos = []
       @ct_put_text = []
       generate(sigs, sigs)
     end
 
     def generate(roots = [@checker.main_sig], comptime = nil)
+      @comptime_program = !comptime.nil?
       @checker.erase_distinct
       @by_c_name = @checker.concrete.to_h { |sig| [sig.c_name, sig] }
       @wanted = []
@@ -3862,6 +3883,8 @@ module Egg
       types = @out
 
       out = uses_net? || uses_threads? || @used.key?("egg_fs_read") || @used.key?("egg_fs_open") || @used.key?("egg_dir") || @used.key?("egg_random_fill") || @used.key?("egg_fs_sys") || @used.key?("egg_fs_seek") || @used.key?("egg_clock_now") || @used.key?("egg_clock_monotonic") ? SYSTEM_FEATURES + HEADER : HEADER.dup
+      # The comptime program: maps made there are keyed for static data.
+      out = "#define EGG_COMPTIME 1\n" + out unless comptime.nil?
       out << (uses_threads? ? LOCKS : NO_LOCKS)
       out << "\n"
       out << STR_TYPEDEF << "\n" if @need_str
@@ -3886,6 +3909,7 @@ module Egg
         strs = ["{ \"\", 0 }"] + @checker.error_names.map { |n| "{ #{c_string(n)}, #{n.bytesize} }" }
         out << "static const egg_str egg_error_strs[] = { #{strs.join(', ')} };\n"
       end
+      (@statics_text || []).each { |text| out << text }
       out << "\n"
       # One prototype per C function, however many files declare it.
       @checker.externs.uniq(&:c_name).each { |sig| out << extern_prototype(sig) << ";\n" }
@@ -3899,6 +3923,7 @@ module Egg
       emit_drops(out)
       emit_dups(out)
       @cmap_fns.each_value { |_, text| out << text << "\n" }
+      (@ct_put_protos || []).each { |text| out << text }
       (@ct_put_text || []).each { |text| out << text }
       out << body
       out
@@ -4650,6 +4675,8 @@ module Egg
       @ct_puts[t] = name
       info = @types[t]
       ct = c_type(t)
+      # Declared first: a tree's printer calls itself (Node, Buf(Node)).
+      @ct_put_protos << "static void #{name}(#{ct} v);\n"
       body = if INT_C.key?(t)
                signed = t.start_with?("i")
                signed ? "    printf(\"%lld \", (long long)v);\n" : "    printf(\"%llu \", (unsigned long long)v);\n"
@@ -4668,6 +4695,8 @@ module Egg
                  "    for (int64_t i = 0; i < #{info.len}; i++) #{ct_put(info.elem)}(v.a[i]);\n"
                when :opt
                  "    printf(\"%d \", v.has ? 1 : 0);\n    if (v.has) #{ct_put(info.inner)}(v.value);\n"
+               when :buf
+                 "    printf(\"%lld \", (long long)v.len);\n    for (int64_t i = 0; i < v.len; i++) #{ct_put(info.elem)}(v.ptr[i]);\n"
                when :union
                  arms = info.fields.each_with_index.map do |(m, ft, _), i|
                    ft == "void" ? nil : "    if (v.tag == #{i}) #{ct_put(ft)}(v.u.m_#{m});\n"
@@ -4773,6 +4802,93 @@ module Egg
       return if @line_file.nil? || src_line.nil?
       @out << "#line #{src_line} #{@line_file}\n"
       nil
+    end
+
+    # A constant comptime made that owns memory: a static object, defined
+    # once, whose buffers point at static arrays of their elements. Nothing
+    # frees, moves or changes it (own.rb), so the arrays are const: a
+    # write that got past the checks (through a pointer) faults instead
+    # of changing what every use reads (the arrays are in read-only memory
+    # on every target Egg builds for; safe Egg cannot reach them to write,
+    # E105). Its C name.
+    def static_const(c)
+      return comptime_static(c) if @comptime_program
+      # By the comptime expression: const B2 = B names the same data.
+      @statics ||= {}.compare_by_identity
+      return @statics[c.lit] if @statics.key?(c.lit)
+      name = "egg_static_#{@statics.length}"
+      @statics[c.lit] = name
+      @statics_text ||= []
+      @static_arrays = 0
+      init = static_init(c.lit.info[:lit], c.ty, name)
+      @statics_text << "static #{c_type(c.ty)} #{name} = #{init};\n"
+      name
+    end
+
+    # Such a constant read by comptime code, in the comptime program,
+    # where it has no value yet: its function, run once on first use (each
+    # use borrows the same value), a call to it.
+    def comptime_static(c)
+      sig = c.lit.info[:sig]
+      @ct_statics ||= {}.compare_by_identity
+      unless @ct_statics.key?(c.lit)
+        name = "egg_ct_static_#{@ct_statics.length}"
+        @ct_statics[c.lit] = name
+        want(sig.c_name)
+        ct = c_type(c.ty)
+        get = if sig.ret.start_with?("!")
+                "{ #{c_type(sig.ret)} r = #{sig.c_name}(); if (r.err) #{helper('egg_panic')}(\"a comptime constant this one reads gave an error\"); v = r.value; }"
+              else
+                "v = #{sig.c_name}();"
+              end
+        @ct_put_text << "static #{ct} #{name}(void) {\n    static #{ct} v;\n    static bool made = false;\n    if (!made) { #{get} made = true; }\n    return v;\n}\n"
+      end
+      "#{@ct_statics[c.lit]}()"
+    end
+
+    # A C initializer, constant as a static's must be, of the comptime
+    # literal node as a t. A buffer's elements go first into an array of
+    # their own, named after the static (base).
+    def static_init(node, t, base)
+      info = @types[t]
+      return static_init(node, @checker.under(t), base) if info&.kind == :distinct
+      if INT_C.key?(t) || FLOAT_C.key?(t)
+        # A big usize is checked against size_t by a call (int_lit); a
+        # static cannot call, and Egg is 64-bit only.
+        return "UINT64_C(#{node.value})" if t == "usize" && node.is_a?(IntLit)
+        return expr(node)
+      end
+      case t
+      when "bool" then return node.value ? "true" : "false"
+      when "str"
+        @need_str = true
+        return "{ #{c_string(node.value)}, #{node.value.bytesize} }"
+      end
+      case info.kind
+      when :enum then "#{node.info[:enum_index]}"
+      when :opt
+        node.is_a?(NullLit) ? "{ 0 }" : "{ #{static_init(node, info.inner, base)}, true }"
+      when :array
+        "{ { #{node.items.map { |n| static_init(n, info.elem, base) }.join(', ')} } }"
+      when :struct
+        return "{ 0 }" if info.fields.empty?
+        values = node.fields.to_h { |f, v, _, _| [f, v] }
+        "{ #{info.fields.map { |f, ft, _| static_init(values[f], ft, base) }.join(', ')} }"
+      when :union
+        tag = node.info[:union_tag]
+        member, ft, = info.fields[tag]
+        return "{ #{tag} }" if ft == "void"
+        "{ #{tag}, { .m_#{member} = #{static_init(node.fields[0][1], ft, base)} } }"
+      when :buf
+        items = node.items
+        return "{ NULL, 0, 0 }" if items.empty?
+        @static_arrays += 1
+        arr = "#{base}_#{@static_arrays}"
+        elems = items.map { |n| static_init(n, info.elem, base) }
+        @statics_text << "static const #{c_type(info.elem)} #{arr}[#{items.length}] = { #{elems.join(', ')} };\n"
+        "{ (#{c_type(info.elem)} *)#{arr}, #{items.length}, #{items.length} }"
+      else raise "codegen: no static #{t}"
+      end
     end
 
     def c_string(text)
@@ -5238,6 +5354,10 @@ module Egg
         c_name
       # A constant has its declared type: const N: ?i64 = comptime 1 is
       # a ?i64 holding an i64 literal.
+      in Var[info: { const: c }] if @checker.owned?(c.ty)
+        static_const(c)
+      in Field[info: { const: c }] if @checker.owned?(c.ty)
+        static_const(c)
       in Var[info: { const: c }]
         coerce(expr(c.lit), c.lit.ty, c.ty)
       in Field[info: { const: c }]
@@ -6657,7 +6777,7 @@ module Egg
         "((egg_str){ #{c_string(name)}, #{name.bytesize} })"
       when "forget" then "((void)#{expr(a)})"
       when "hashSeed"
-        helper("egg_hash_key")
+        helper("egg_hash_seed")
         hoist("egg_hash_seed()", "i64")
       when "hash"
         seed = hoist(expr(a), "i64")

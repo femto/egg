@@ -1,0 +1,48 @@
+// error: E139 @39
+// error: E139 @40
+// error: E139 @41
+// error: E139 @42
+// error: E139 @47
+// A constant comptime made that owns memory is static data: it is only
+// borrowed, never moved or freed, nor any part of it.
+uses alloc, io
+
+const Bag = struct {
+    items: Buf(i64)
+
+    fn total(self: Bag) i64 {
+        var s: i64 = 0
+        for (self.items) |x| {
+            s = s + x
+        }
+        return s
+    }
+
+    fn deinit(sink self: Bag, a: Allocator) void {
+        a.free(self.items)
+    }
+}
+
+fn make(a: Allocator) Bag {
+    var b: Buf(i64) = .empty
+    a.push(&b, 4)
+    return Bag{ .items = b }
+}
+
+fn keep(a: Allocator, sink b: Buf(i64)) void {
+    a.free(b)
+}
+
+const B = comptime make(@comptimeAllocator())
+
+fn main(a: Allocator, io: Io) void {
+    a.free(B)
+    keep(a, B.items)
+    const b = B
+    B.deinit(a)
+    io.print(B.total(), @len(B.items), B.items[0], b.total())
+}
+
+fn give() Bag {
+    return B
+}

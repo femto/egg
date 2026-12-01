@@ -1,0 +1,12 @@
+// error: E139 @9
+// error: E139 @10
+// A static constant of another module, and a part of it, are only borrowed.
+uses alloc, io
+
+const tab = @import("lib/static_tab.egg")
+
+fn main(a: Allocator, io: Io) void {
+    a.free(tab.H.items)
+    a.free(tab.H)
+    io.print(@len(tab.H.items))
+}

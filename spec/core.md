@@ -1873,8 +1873,11 @@ comptime f(...)` makes such a value a top-level constant of any type
 comptime may give.
 
 Its value must be one a program can hold as written: a number, `bool`,
-`str`, an enum, or a struct, union, array or optional of those (E159). A
-buffer may be built while comptime code runs, but not given back. If e
+`str`, an enum, a `Buf`, or a struct (an `owned struct` too), union,
+array or optional of those (E159). Not a slice other than `str`, a
+pointer, a function, a capability, an `extern struct`, a
+`MultiArrayList`, an optional that owns memory (`?Buf(u8)`), or a
+channel's end, `Shared`, `Atomic` or `ConcurrentMap`. If e
 is a `!T`, its value is the T, and an error is a compile error (so
 `comptime (try f())` is E118: write `comptime f()`). So are a panic, a
 float that is not finite, comptime code that runs longer than 10
@@ -1883,9 +1886,25 @@ seconds, and code that reads the clock, random bytes or an address
 the program different, and code that uses pointers (the builtins of
 `allow unsafe`, `p.*`): eggc runs comptime code whenever it checks a
 program, in an editor too, so it must be safe Egg, which can compute,
-allocate and panic but not reach the system (all E160). Maps hash under a fixed key there, for
-the same reason. A `comptime` constant is not known while types are
+allocate and panic but not reach the system (all E160). A `comptime` constant is not known while types are
 read, so it cannot be an array's length (E150).
+
+**Static data.** A value that owns memory (a `Buf`, or a struct holding
+one, such as a `HashMap` or a compiled regex) can only be a top-level
+constant, `const NAME = comptime f(@comptimeAllocator())` (elsewhere
+E159). The program holds it as static data, made once when it is
+compiled: nothing allocates it when the program starts, and nothing
+frees it. It is only borrowed: it can be read, indexed, looped over and
+passed to plain parameters, and its plain methods called, but not
+changed (E105), nor moved or freed, nor any part of it (E139: `a.free`,
+a `sink` parameter or `sink self` method, `var b = NAME`, a return).
+Comptime code may read one too, as the program does. Its
+buffers' elements are read-only memory. A map made in comptime code hashes
+under a key fixed for every build rather than one chosen when the
+program runs, so the program finds its keys. The key is public, but no
+key can be added to the map, so no one can make keys pile up in one
+place (HashDoS); a lookup costs at most the longest run of occupied
+slots in the table as it was built.
 
 ```egg
 // expect: 832040
@@ -1953,8 +1972,56 @@ fn main(io: Io) void {
 }
 ```
 
+```egg
+// expect: 5 16 two
+uses alloc, io
+
+const map = @import("std/map")
+
+fn squares(a: Allocator, n: i64) Buf(i64) {
+    var b: Buf(i64) = .empty
+    var i = 0
+    while (i < n) {
+        a.push(&b, i * i)
+        i = i + 1
+    }
+    return b
+}
+
+fn names(a: Allocator) map.HashMap(i64, str) {
+    var m = map.HashMap(i64, str).init()
+    m.put(a, 1, "one")
+    m.put(a, 2, "two")
+    return m
+}
+
+const SQUARES = comptime squares(@comptimeAllocator(), 5)
+const NAMES = comptime names(@comptimeAllocator())
+
+fn main(io: Io) void {
+    io.print(@len(SQUARES), " ", SQUARES[4], " ", NAMES.get(2) orelse "?")
+}
+```
+
+```egg
+// error: E139
+uses alloc
+
+fn bytes(a: Allocator) Buf(u8) {
+    return a.concat("a", "b")
+}
+
+const B = comptime bytes(@comptimeAllocator())
+
+fn main(a: Allocator) void {
+    a.free(B)
+}
+```
+
 `examples/comptime.egg` is the tested version of this, with floats,
-optionals and unions.
+optionals and unions; `examples/comptime_static.egg` has static data:
+buffers, a tree, a map, an owned struct, and a constant comptime code
+reads.
 
 ## 15. Builtins
 

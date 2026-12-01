@@ -548,7 +548,10 @@ From v2:
   `null` when b is empty
 - `comptime f(...)`: a value worked out when compiling (generated as C,
   compiled and run by eggc) and written into the program;
-  `const N = comptime f(...)` makes it a constant
+  `const N = comptime f(...)` makes it a constant; one that owns memory
+  (a `Buf`, a map, a compiled regex) becomes read-only static data, only
+  as a top-level constant (E159 elsewhere), which is borrowed, never
+  moved or freed (E139)
 
 From v1:
 

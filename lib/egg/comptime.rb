@@ -179,6 +179,9 @@ module Egg
                when :array
                  items = Array.new(info.len) { literal(tokens, info.elem, line, col) }
                  ArrayLit.new(nil, items, line, col)
+               when :buf
+                 n = Integer(tokens.shift)
+                 BufLit.new(Array.new(n) { literal(tokens, info.elem, line, col) }, line, col)
                when :opt
                  if tokens.shift == "1"
                    # The value itself: the generator wraps it (coerce).
