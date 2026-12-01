@@ -868,11 +868,13 @@ module Egg
     # (a type argument). A closure names its parameters, or has none and
     # a block after its result type.
     def closure_literal?
-      a = @tokens[@pos + 2]
-      b = @tokens[@pos + 3]
       return false unless @tokens[@pos + 1]&.kind == :op && @tokens[@pos + 1].text == "("
+      j = @pos + 2
+      j += 1 while @tokens[j]&.kind == :nl
+      j += 1 if @tokens[j]&.kind == :kw && %w[inout sink comptime].include?(@tokens[j].text)
+      a = @tokens[j]
+      b = @tokens[j + 1]
       return true if a.kind == :ident && b&.kind == :op && b.text == ":"
-      return true if a.kind == :kw && %w[inout sink].include?(a.text) && b&.kind == :ident
       return false unless a.kind == :op && a.text == ")"
       save = @pos
       begin

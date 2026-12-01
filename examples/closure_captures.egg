@@ -1,7 +1,9 @@
-// Closure parameters with modes, and captures of a big parameter, a
-// slice, a str, a loop variable and an optional's payload.
+// Closure parameters with modes, and captures of a big parameter, a str,
+// a loop variable and an optional's payload; a closure writing elements of
+// a buffer a for loop is iterating, with its parameters over two lines.
 // expect: 15
 // expect: 337
+// expect: 4
 uses io, alloc
 
 const Big = struct { a: i64, b: i64, c: i64, d: i64 }
@@ -46,4 +48,15 @@ fn main(io: Io, a: Allocator) void {
     }))
     const xs = [2]i64{ 1, 2 }
     io.print(sum_with(Big{ .a = 1, .b = 2, .c = 3, .d = 10 }, xs[0..], "ab", a))
+    var ys: Buf(i64) = .empty
+    defer a.free(ys)
+    a.push(&ys, 1)
+    a.push(&ys, 2)
+    for (ys) |y| {
+        run(fn(
+        ) void {
+            ys[0] = ys[0] + y
+        })
+    }
+    io.print(ys[0])
 }

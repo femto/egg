@@ -2001,6 +2001,10 @@ module Egg
       pts = e.params.map { |p| resolve_type(p.type, p.line, p.col) }
       ret = resolve_type(e.ret, e.line, e.col)
       return "error" if pts.include?("error") || ret == "error" || modes.include?("comptime")
+      unless slice_in(ret).nil?
+        err("E116", "a closure cannot return a slice (#{ret}); return a value, or write the slice's work in a function", e.line, e.col)
+        return "error"
+      end
       ft = fn_type(pts, ret, modes)
       @scopes << {}
       e.params.each_with_index do |p, i|
@@ -2022,7 +2026,12 @@ module Egg
         err("E107", "the closure can reach its end without returning #{ret}", e.line, e.col)
       end
       e.info[:unused] = params.select { |_, info| !info.used }.keys
-      e.info[:captures] = frame[:caps].map { |n, (info, written)| [n, info.type, written] }
+      # [name, type, written, roots]: roots are the variables a captured
+      # slice or borrow views, which it uses too.
+      e.info[:captures] = frame[:caps].map do |n, (info, written)|
+        roots = (info.sources || []).select { |x| x.is_a?(String) }.map { |x| x.split(".").first }
+        [n, info.type, written, roots]
+      end
       e.info[:fn_type] = ft
       func = Func.new("closure", e.params, e.ret, e.body, e.line, e.col, nil, @current.func.mod)
       sig = Sig.new("closure on line #{e.line}", pts.zip(modes), ret, func, nil, @tenv, nil, nil, true, {}, [])
@@ -2642,7 +2651,15 @@ module Egg
         e.ty
       in Index[obj:, index:, line:, col:]
         writable = mut_slice?(obj)
-        t = slice_var?(obj) ? check_expr(obj) : check_lvalue(obj, verb)
+        # Writing an element changes a variable, but neither moves nor
+        # resizes it: a closure doing only that may run inside a loop over it.
+        saved_elem = @elem_write
+        @elem_write = true
+        begin
+          t = slice_var?(obj) ? check_expr(obj) : check_lvalue(obj, verb)
+        ensure
+          @elem_write = saved_elem
+        end
         expect_type("i64", check_expr(index), index)
         if str_like?(t)
           err("E105", "cannot #{verb} an element of a #{t}: it is read-only", line, col)
@@ -2815,6 +2832,7 @@ module Egg
           if closure?(info.type)
             e.info[:closure] = true
             e.info[:caps] = @closure_caps[info] || []
+            inherit_caps(e.info[:caps])
           end
           return info.type
         end
@@ -3501,6 +3519,7 @@ module Egg
       if ft&.kind == :closure
         e.info[:closure] = true
         e.info[:caps] = @closure_caps[info] || []
+        inherit_caps(e.info[:caps])
         ft = @types[ft.inner]
       end
       info.used = true
@@ -4148,10 +4167,11 @@ module Egg
       args.each do |a|
         caps = closure_caps(a)
         next if caps.nil?
-        caps.each do |name, _, written|
+        caps.each do |name, _, written, roots|
           inout_roots.each do |path, r|
-            next unless path.split(".").first == name
-            err("E117", "'#{name}' is passed as inout and also used by the closure passed to the same call", r.line, r.col)
+            root = path.split(".").first
+            next unless root == name || (roots || []).include?(root)
+            err("E117", "'#{root}' is passed as inout and also used by the closure passed to the same call#{root == name ? '' : " (through '#{name}')"}", r.line, r.col)
           end
           next unless written
           # An inout one is reported above.
@@ -5667,10 +5687,29 @@ module Egg
       @frames.each { |f| f[:caps][name] ||= [info, false] if i < f[:base] }
     end
 
-    # x is assigned or written through: a closure that captures it writes it.
+    # x is assigned or written through: a closure that captures it writes
+    # it, all of it (true) or only elements (:elem).
     def mark_mutated(name, info)
       info.mutated = true
-      @frames.each { |f| f[:caps][name][1] = true if f[:caps].key?(name) }
+      how = @elem_write ? :elem : true
+      @frames.each do |f|
+        next unless f[:caps].key?(name)
+        f[:caps][name][1] = how unless f[:caps][name][1] == true
+      end
+    end
+
+    # A closure value used inside the closure being checked: what it
+    # captures is captured by this one too, so a use of this one checks it.
+    def inherit_caps(caps)
+      return if @frames.empty? || caps.nil?
+      caps.each do |n, _, written|
+        info = lookup(n)
+        next if info.nil? || !written
+        saved = @elem_write
+        @elem_write = written == :elem
+        mark_mutated(n, info)
+        @elem_write = saved
+      end
     end
 
     def err(code, msg, line, col)

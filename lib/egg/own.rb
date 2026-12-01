@@ -472,7 +472,9 @@ module Egg
       (caps || []).each do |name, t, written|
         next unless owned?(t) && @decl.key?(name)
         use(name, line, col, true)
-        next unless written
+        check_read_path(name, name, line, col)
+        # Writing elements only neither moves nor resizes it.
+        next unless written == true
         check_iterated(name, line, col, "changed by a closure")
         check_slices(name, line, col, "changed by a closure")
       end

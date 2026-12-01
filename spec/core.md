@@ -3221,7 +3221,9 @@ value may call it, as whoever receives an `Io` may print: a module without
 `fn(x: T) R { ... }` in an expression is a **closure**: a function written
 where it is used, whose body uses the variables around it as places. It
 reads them as they are when it runs and may assign them, as Go's function
-literals do; `return` returns from the closure.
+literals do; `return` returns from the closure. It may take `inout` and
+`sink` parameters, not `comptime` ones (E125), and does not return a
+slice (E116).
 
 A closure is second-class, as a slice is (E116): it is called, passed to a
 function parameter, or named by a local `const`, and nothing else, so it
@@ -3234,8 +3236,11 @@ function only. A named function goes anywhere a closure does.
 The variables a closure uses are checked where it is used, made, called or
 passed on: an owned one must still be owned there, and one it changes is
 changed there, as by an inout argument, so the closure cannot grow a
-buffer a `for` loop is iterating or a slice is viewing (E137, E149), and no
-other argument of the same call may be one it changes (E117). Inside the
+buffer a `for` loop is iterating or a slice is viewing (E137, E149); one
+that only writes elements may. No other argument of the same call may be a
+variable it changes, nor one passed as inout be a variable it uses or that
+a slice it uses views (E117). A closure that calls another uses what that
+one uses. Inside the
 closure an owned variable from outside is borrowed: it may be changed in
 place (`a.push(&xs, v)`), not moved or freed (E139).
 

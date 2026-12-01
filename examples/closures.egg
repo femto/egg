@@ -1,7 +1,6 @@
 // Closures: passed to function parameters, nested, capturing an inout
 // parameter and an owned buffer, in a generic function, with try; a
-// named function through a parameter that borrows one; closure
-// parameters with inout and sink modes.
+// named function through a parameter that borrows one.
 // expect: 3 10 40
 // expect: 4
 // expect: true true
