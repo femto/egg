@@ -546,6 +546,9 @@ From v2:
 - Optionals `?T`: `null` or a T, unwrapped with `orelse` (a value, or
   `orelse return` / `break` / `continue`); `a.pop(&b)` returns a `?T`,
   `null` when b is empty
+- `comptime f(...)`: a value worked out when compiling (generated as C,
+  compiled and run by eggc) and written into the program;
+  `const N = comptime f(...)` makes it a constant
 
 From v1:
 
@@ -558,9 +561,6 @@ From v1:
 - Parameters by value, `inout` (passed as `&x`, with exclusivity checked),
   or `comptime T: type`; generic functions and type functions
   (`fn Pair(comptime T: type) type { return struct { ... } }`)
-- `comptime f(...)`: a value worked out when compiling (generated as C,
-  compiled and run by eggc) and written into the program;
-  `const N = comptime f(...)` makes it a constant
 - Errors as values: `error.X`, `try`, `catch`; `main` may return `!void`
 - Builtins: `@len`, `@sizeOf`, `@typeName`, `@splat`, `@This`, `@import`,
   `@as`; for pointers `@ptrAdd`, `@ptrCast`, `@intFromPtr`, `@ptrFromInt`,

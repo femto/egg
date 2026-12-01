@@ -4617,8 +4617,6 @@ module Egg
       [(size + align - 1) / align * align, align]
     end
 
-    # main's capability parameters are made here: the runtime is where
-    # capabilities come from.
     # main of the comptime program: each comptime expression's value in
     # turn, one line each, as ct_put writes it; an error union first gives
     # its error id (0 for none).
@@ -4682,6 +4680,8 @@ module Egg
       name
     end
 
+    # main's capability parameters are made here: the runtime is where
+    # capabilities come from.
     def gen_entry
       main = @checker.main_sig
       @line_file = file_of("")

@@ -85,7 +85,7 @@ fn maybe(n: i64) ?i64 {
 }
 
 fn size(n: i64) Size {
-    return if (n < 256) Size{ .small = @as(u8, n) } else Size{ .big = n }
+    return if (n >= 0 and n < 256) Size{ .small = @as(u8, n) } else Size{ .big = n }
 }
 
 // A distinct type is its underlying one when written into the program.
