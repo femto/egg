@@ -5633,10 +5633,14 @@ module Egg
       # them).
       q = qualify(name)
       own = @mod.names.include?(name) && (@sigs.key?(q) || @generic_fns.key?(q) || @type_fns.key?(q) || @decls.key?(q) || @consts.key?(q))
-      frames = @frames
-      @frames = []
-      shadows = lookup(name)
-      @frames = frames
+      if @frames.empty?
+        shadows = lookup(name)
+      else
+        frames = @frames
+        @frames = []
+        shadows = lookup(name)
+        @frames = frames
+      end
       if shadows || own || @mod.aliases.key?(name)
         err("E106", "'#{name}' shadows an existing declaration", info.line, info.col)
       end
@@ -5648,7 +5652,7 @@ module Egg
       while i >= 0
         info = @scopes[i][name]
         unless info.nil?
-          note_capture(name, info, i)
+          note_capture(name, info, i) unless @frames.empty?
           return info
         end
         i -= 1

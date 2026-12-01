@@ -972,9 +972,11 @@ module Egg
       end
       case e
       in FnLit[line:, col:] then closure_use(e.info[:captures], line, col)
-      in Var[name:, line:, col:, info: { caps: Array => caps }] then closure_use(caps, line, col)
       in Var[name:, line:, col:]
-        if @decl.key?(name)
+        caps = e.info&.[](:caps)
+        if !caps.nil?
+          closure_use(caps, line, col)
+        elsif @decl.key?(name)
           use(name, line, col, borrow) if owned?(e.ty)
         elsif !borrow && owned?(e.ty) && static_const?(e)
           static_moved(e, line, col)
