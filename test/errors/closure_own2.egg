@@ -1,0 +1,30 @@
+// A closure that calls another uses what that one uses; a closure's read
+// of a captured buffer is a read where it is used.
+// error: E136 @21
+// error: E149 @26
+uses alloc
+
+fn run(f: fn() void) void {
+    f()
+}
+
+fn main(a: Allocator) void {
+    var b: Buf(i64) = .empty
+    a.push(&b, 1)
+    const g = fn() void {
+        a.push(&b, 2)
+    }
+    const h = fn() void {
+        g()
+    }
+    a.free(b)
+    run(h)
+    var d: Buf(i64) = .empty
+    defer a.free(d)
+    a.push(&d, 1)
+    inout w = &d[0..]
+    run(fn() void {
+        _ = d[0]
+    })
+    w[0] = 3
+}

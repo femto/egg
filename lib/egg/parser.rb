@@ -864,6 +864,30 @@ module Egg
       c >= "A" && c <= "Z"
     end
 
+    # fn(x: T) R { ... } is a closure; fn(T) R alone is a function type
+    # (a type argument). A closure names its parameters, or has none and
+    # a block after its result type.
+    def closure_literal?
+      return false unless @tokens[@pos + 1]&.kind == :op && @tokens[@pos + 1].text == "("
+      j = @pos + 2
+      j += 1 while @tokens[j]&.kind == :nl
+      j += 1 if @tokens[j]&.kind == :kw && %w[inout sink comptime].include?(@tokens[j].text)
+      a = @tokens[j]
+      b = @tokens[j + 1]
+      return true if a.kind == :ident && b&.kind == :op && b.text == ":"
+      return false unless a.kind == :op && a.text == ")"
+      save = @pos
+      begin
+        advance
+        parse_params
+        parse_type
+        brace = op?("{")
+      ensure
+        @pos = save
+      end
+      brace
+    end
+
     def parse_primary
       t = cur
       if at?(:int)
@@ -882,6 +906,11 @@ module Egg
       elsif kw?("null")
         advance
         NullLit.new(t.line, t.col)
+      elsif kw?("fn") && closure_literal?
+        advance
+        params = parse_params
+        ret = parse_type
+        FnLit.new(params, ret, parse_block, t.line, t.col)
       elsif op?("*") || op?("?") || kw?("fn")
         # *T, ?T, fn(T) R as a value: a type argument such as
         # @ptrCast(*u8, p) or HashMap(i64, ?i64)

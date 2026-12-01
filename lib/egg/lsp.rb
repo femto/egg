@@ -558,13 +558,23 @@ module Egg
           end
         in IfExpr[cond:, then_expr:, else_expr:]
           [cond, then_expr, else_expr].each { |x| walk_expr(x) }
+        in FnLit[params:, body:]
+          # A closure: its parameters, then its body, which sees the
+          # locals around it.
+          @scopes << {}
+          params.each do |p|
+            mode = p.mode.nil? ? "" : "#{p.mode} "
+            declare(Decl.new(:param, p.name, p.line, p.col, "#{mode}#{p.name}: #{Egg.type_src(p.type)}  (parameter)", nil, nil))
+          end
+          walk_block(body)
+          @scopes.pop
         in Unary[operand:]
           walk_expr(operand)
         in Binary[lhs:, rhs:]
           walk_expr(lhs)
           walk_expr(rhs)
         in Call[name:, args:, line:, col:]
-          decl = @globals[name]
+          decl = lookup_local(name) || @globals[name]
           ref(line, col, decl, name.length) unless decl.nil?
           args.each { |a| walk_expr(a) }
         in Builtin[args:]

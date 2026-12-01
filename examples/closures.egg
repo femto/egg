@@ -1,0 +1,101 @@
+// Closures: passed to function parameters, nested, capturing an inout
+// parameter and an owned buffer, in a generic function, with try; a
+// named function through a parameter that borrows one.
+// expect: 3 10 40
+// expect: 4
+// expect: true true
+// expect: 15
+// expect: 2
+// expect: true
+// expect: 20
+// expect: -1
+uses io, alloc
+
+fn each(xs: []i64, f: fn(i64) void) void {
+    for (xs) |x| {
+        f(x)
+    }
+}
+
+fn some(comptime T: type, xs: []T, f: fn(T) bool) bool {
+    for (xs) |x| {
+        if (f(x)) {
+            return true
+        }
+    }
+    return false
+}
+
+fn twice(f: fn(i64) void) void {
+    each([2]i64{ 1, 1 }[0..], f)
+}
+
+fn checked(xs: []i64, f: fn(i64) !i64) !i64 {
+    var s: i64 = 0
+    for (xs) |x| {
+        s = s + try f(x)
+    }
+    return s
+}
+
+fn bump(inout n: i64, by: i64) void {
+    each([3]i64{ by, by, by }[0..], fn(x: i64) void {
+        n = n + x
+    })
+}
+
+const Ops = struct {
+    pick: fn(i64) bool
+}
+
+fn even(x: i64) bool {
+    return x % 2 == 0
+}
+
+fn main(io: Io, a: Allocator) !void {
+    const xs = [4]i64{ 1, 2, 3, 4 }
+    var kept: Buf(i64) = .empty
+    defer a.free(kept)
+    each(xs[0..], fn(x: i64) void {
+        if (x != 2) {
+            a.push(&kept, x * 10)
+        }
+    })
+    io.print(@len(kept), " ", kept[0], " ", kept[2])
+    var hits: i64 = 0
+    each(xs[0..], fn(x: i64) void {
+        each(xs[0..], fn(y: i64) void {
+            if (x == y) {
+                hits = hits + 1
+            }
+        })
+    })
+    io.print(hits)
+    io.print(some(i64, xs[0..], fn(x: i64) bool {
+        return x > 3
+    }), " ", some(i64, xs[0..], even))
+    var n: i64 = 0
+    bump(&n, 5)
+    io.print(n)
+    var t: i64 = 0
+    twice(fn(x: i64) void {
+        t = t + x
+    })
+    io.print(t)
+    const ops = Ops{ .pick = even }
+    io.print(some(i64, xs[0..], ops.pick))
+    const s = try checked(xs[0..], fn(x: i64) !i64 {
+        if (x > 10) {
+            return error.TooBig
+        }
+        return x * 2
+    })
+    io.print(s)
+    const r = checked(xs[0..], fn(x: i64) !i64 {
+        if (x > 3) {
+            return error.TooBig
+        }
+        return x
+    }) catch -1
+    io.print(r)
+}

@@ -1,0 +1,35 @@
+// error: E137 @21
+// error: E149 @26
+// error: E136 @32
+// error: E139 @18
+uses alloc
+
+fn each(xs: []i64, f: fn(i64) void) void {
+    for (xs) |x| {
+        f(x)
+    }
+}
+
+fn main(a: Allocator) void {
+    var xs: Buf(i64) = .empty
+    defer a.free(xs)
+    a.push(&xs, 1)
+    each([1]i64{ 1 }[0..], fn(x: i64) void {
+        a.free(xs)
+    })
+    for (xs) |x| {
+        each([1]i64{ x }[0..], fn(y: i64) void {
+            a.push(&xs, y)
+        })
+    }
+    const s = xs[0..]
+    each([1]i64{ 1 }[0..], fn(y: i64) void {
+        a.push(&xs, y)
+    })
+    _ = s[0]
+    var ys: Buf(i64) = .empty
+    a.free(ys)
+    each([1]i64{ 1 }[0..], fn(y: i64) void {
+        a.push(&ys, y)
+    })
+}

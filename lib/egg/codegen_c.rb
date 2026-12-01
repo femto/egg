@@ -3788,6 +3788,10 @@ module Egg
       @line_file = nil
       @need_cap = {}
       @int_helpers = {} # name -> C text, generated in use order
+      @thunks = {}      # function type -> the C function calling one through a closure
+      @closure_decls = +"" # closures' environment structs and prototypes
+      @closure_defs = +""  # closures' functions
+      @closure_count = 0
       @drops = {}       # owned type -> its egg_drop_ function's name
       @dups = {}        # owned type -> its egg_dup_ function's name
       @cmap_fns = {}    # [kind, map type] -> [its function's name, its C]
@@ -3895,6 +3899,7 @@ module Egg
         out << HELPERS[name] << "\n"
       end
       @int_helpers.each_value { |text| out << text << "\n" }
+      @thunks.each_value { |text| out << text << "\n" }
       @enum_names.each_key do |canon|
         info = @types[canon]
         names = info.members.map { |m| c_string(m) }.join(", ")
@@ -3914,6 +3919,7 @@ module Egg
       # One prototype per C function, however many files declare it.
       @checker.externs.uniq(&:c_name).each { |sig| out << extern_prototype(sig) << ";\n" }
       emitted.each { |sig| out << signature(sig) << ";\n" }
+      out << @closure_decls
       out << "\n"
       @spawns.each { |text| out << text << "\n" }
       # After the prototypes: an owned struct's drop calls its deinit. A
@@ -3925,6 +3931,7 @@ module Egg
       @cmap_fns.each_value { |_, text| out << text << "\n" }
       (@ct_put_protos || []).each { |text| out << text }
       (@ct_put_text || []).each { |text| out << text }
+      out << @closure_defs
       out << body
       out
     end
@@ -4414,6 +4421,7 @@ module Egg
         info = @types[t]
         return "#{c_type(info.inner)} *" if info&.kind == :ptr
         return c_type(info.inner) if info&.kind == :distinct
+        return closure_c_type(t) if info&.kind == :closure
         raise "codegen: unknown type #{t}" if info.nil?
         info.c_name
       end
@@ -4532,6 +4540,13 @@ module Egg
         (info.fields + [info.inner]).each { |t| emit_type(t, done) unless %i[struct union].include?(@types[t]&.kind) }
         params = info.fields.empty? ? "void" : info.fields.each_with_index.map { |t, i| param_c_type(t, info.modes[i]) }.join(", ")
         @out << "typedef #{c_type(info.inner)} (*#{info.c_name})(#{params});\n"
+      when :closure
+        # A closure, or a function a parameter borrows: called as
+        # call(env, ...), env being its variables (or the function).
+        ft = @types[info.inner]
+        (ft.fields + [ft.inner]).each { |t| emit_type(t, done) unless %i[struct union].include?(@types[t]&.kind) }
+        params = ft.fields.each_with_index.map { |t, i| param_c_type(t, ft.modes[i]) }
+        @out << "typedef struct { #{c_type(ft.inner)} (*call)(#{(['void *'] + params).join(', ')}); void *env; } #{info.c_name};\n"
       end
     end
 
@@ -4545,7 +4560,7 @@ module Egg
         # written through its pointer, since a u8 may alias anything.
         if by_ref?(t, mode) then "#{c_type(t)} *EGG_RESTRICT v_#{p.name}"
         elsif by_ptr?(t, mode) then "const #{c_type(t)} *v_#{p.name}"
-        else "#{c_type(t)} v_#{p.name}"
+        else "#{param_c_type(t, mode)} v_#{p.name}"
         end
       end
       params_text = params.empty? ? "void" : params.join(", ")
@@ -4608,8 +4623,31 @@ module Egg
     def param_c_type(t, mode)
       if by_ref?(t, mode) then "#{c_type(t)} *"
       elsif by_ptr?(t, mode) then "const #{c_type(t)} *"
+      elsif mode.nil? && @types[t]&.kind == :fn then closure_c_type(@checker.closure_type(t))
       else c_type(t)
       end
+    end
+
+    # A function parameter borrows a closure: {call, env}.
+    def closure_c_type(t)
+      @types[t].c_name
+    end
+
+    # A function value given to a parameter that borrows one: a closure
+    # whose env is a temporary holding the function, called by a thunk.
+    def closure_arg(code, ft)
+      ct = closure_c_type(@checker.closure_type(ft))
+      info = @types[ft]
+      name = "egg_thunk_#{info.c_name}"
+      unless @thunks.key?(ft)
+        params = info.fields.each_with_index.map { |t, i| "#{param_c_type(t, info.modes[i])} a#{i}" }
+        args = info.fields.each_index.map { |i| "a#{i}" }.join(", ")
+        call = "(*(const #{info.c_name} *)env)(#{args})"
+        body = info.inner == "void" ? "#{call};" : "return #{call};"
+        @thunks[ft] = "static #{c_type(info.inner)} #{name}(#{(['void *env'] + params).join(', ')}) { #{body} }"
+      end
+      f = hoist(code, ft)
+      "((#{ct}){ #{name}, (void *)&#{f} })"
     end
 
     # The size of t's C type on a 64-bit target, or nil for a kind not
@@ -5403,6 +5441,9 @@ module Egg
         end
       in Binary[op:, lhs:, rhs:]
         binary(op, lhs, rhs)
+      in Call[name:, info: { indirect: true, closure: true } => info]
+        f = var_ref(name)
+        call("#{f}.call", info[:args], info[:params], ["#{f}.env"], e.ty)
       in Call[name:, info: { indirect: true } => info]
         call(var_ref(name), info[:args], info[:params], [], e.ty)
       in Call[info:]
@@ -5460,6 +5501,7 @@ module Egg
         "((#{c_type(e.ty)})#{info[:enum_index]})"
       in ErrorLit[info:]
         info[:error_id].to_s
+      in FnLit then closure_value(e)
       in NullLit
         @types[e.ty].kind == :opt ? "((#{c_type(e.ty)}){ .has = false })" : "((#{c_type(e.ty)})0)"
       in ComptimeExpr[info: { lit: lit }]
@@ -5687,7 +5729,12 @@ module Egg
                      end
                    end
                  else
-                   if by_ptr?(pt, mode) && a.ty == pt && !a.is_a?(SliceExpr)
+                   if mode.nil? && @types[pt]&.kind == :fn && !extern_call?(c_name)
+                     # A parameter that borrows a function: a closure as is,
+                     # a function value through a thunk.
+                     value = in_order(expr(a), a, later)
+                     @types[a.ty]&.kind == :closure ? value : closure_arg(value, pt)
+                   elsif by_ptr?(pt, mode) && a.ty == pt && !a.is_a?(SliceExpr)
                      big_arg(a, later, inouts)
                    else
                      value = a.is_a?(SliceExpr) ? slice_expr(a) : expr(a)
@@ -5701,6 +5748,11 @@ module Egg
       text = "#{c_name}(#{codes.join(', ')})"
       return text if ret == "void"
       hoist(text, ret)
+    end
+
+    def extern_call?(c_name)
+      @extern_names ||= @checker.externs.to_h { |sig| [sig.c_name, true] }
+      @extern_names.key?(c_name)
     end
 
     # A big plain argument, passed by pointer: to the place itself when it
@@ -7084,7 +7136,58 @@ module Egg
 
     def var_ref(name)
       _, inout = local(name)
+      return "(*_env->c_#{name})" if inout == :env
       inout ? "(*v_#{name})" : "v_#{name}"
+    end
+
+    # A closure: a C function taking its environment (a pointer to each
+    # variable it uses) first, and a {call, env} value made here.
+    def closure_value(e)
+      sig = @checker.closure_sig(e)
+      @closure_count += 1
+      name = "egg_clo_#{@closure_count}"
+      caps = e.info[:captures]
+      ct = c_type(e.ty)
+      fields = caps.map { |n, t, written| "#{written ? '' : 'const '}#{c_type(t)} *c_#{n};" }
+      env = "NULL"
+      unless caps.empty?
+        @closure_decls << "struct #{name}_env { #{fields.join(' ')} };\n"
+        env = tmp
+        line("struct #{name}_env #{env} = { #{caps.map { |n, _, _| "&#{var_ref(n)}" }.join(', ')} };")
+        env = "&#{env}"
+      end
+      gen_closure_fn(e, sig, name, caps)
+      "((#{ct}){ #{name}, #{env} })"
+    end
+
+    def gen_closure_fn(e, sig, name, caps)
+      saved = [@out, @indent, @locals, @defers, @loop_marks, @sig, @tmp]
+      @out = +""
+      @sig = sig
+      @tmp = 0
+      @locals = [{}]
+      caps.each { |n, t, _| @locals.last[n] = [t, :env] }
+      params = ["void *_envp"]
+      e.params.each_with_index do |p, i|
+        t, mode = sig.params[i]
+        @locals.last[p.name] = [t, by_ref?(t, mode) || by_ptr?(t, mode)]
+        params << "#{param_c_type(t, mode)} v_#{p.name}"
+      end
+      proto = "static #{c_type(sig.ret)} #{name}(#{params.join(', ')})"
+      @closure_decls << proto << ";\n"
+      mark(e.line)
+      @out << proto << " {\n"
+      @indent = 1
+      line(caps.empty? ? "(void)_envp;" : "struct #{name}_env *_env = _envp;")
+      e.info[:unused].each { |n| line("(void)v_#{n};") }
+      @defers = [[]]
+      @loop_marks = []
+      e.body.stmts.each { |s| gen_stmt(s) }
+      emit_defers(0, false) unless ends_block?(e.body.stmts)
+      line("return (#{c_type('!void')}){ 0 };") if sig.ret == "!void"
+      @out << "}\n\n"
+      @closure_defs << @out
+      @out, @indent, @locals, @defers, @loop_marks, @sig, @tmp = saved
     end
 
     def local(name)

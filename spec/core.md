@@ -3170,8 +3170,8 @@ fn main(io: Io, a: Allocator) void {
 A function's name, used without calling it, is a value of type
 `fn(T, U) R` (its parameter and result types). It can be stored, passed,
 returned, compared with `==`, and called: `f(x)` for a local or parameter
-`f`, `s.f(x)` for a field. A generic function is not a value (E103). There
-are no closures: what a function needs comes through its parameters.
+`f`, `s.f(x)` for a field. A generic function is not a value (E103). A
+closure is a function value that uses the locals around it (below).
 
 A parameter's mode is part of the type: a function taking `inout b: Buf(u8)`
 has type `fn(inout Buf(u8)) void`, and one taking `sink b: Buf(u8)` has type
@@ -3181,7 +3181,7 @@ a function value follows the same rules as a direct call: `f(&b)` for inout,
 and `f(b)` moves `b` into a `sink` parameter. The check takes such a call to
 change everything it is given as inout. An `extern fn` cannot take a function
 type with modes (E132), and `sink` on a type that owns nothing is E145, as
-in a function.
+in a function (but for a function type, below).
 
 ```egg
 // expect: 8
@@ -3215,6 +3215,104 @@ For the capability check, taking a function as a value counts as calling
 it: the function that takes it uses what it uses. Whoever receives the
 value may call it, as whoever receives an `Io` may print: a module without
 `uses io` can call a printing function it was handed, but cannot make one.
+
+### Closures
+
+`fn(x: T) R { ... }` in an expression is a **closure**: a function written
+where it is used, whose body uses the variables around it as places. It
+reads them as they are when it runs and may assign them, as Go's function
+literals do; `return` returns from the closure. It may take `inout` and
+`sink` parameters, not `comptime` ones (E125), and does not return a
+slice (E116).
+
+A closure is second-class, as a slice is (E116): it is called, passed to a
+function parameter, or named by a local `const`, and nothing else, so it
+never outlives the variables it uses. A **function parameter borrows its
+function**, which may be a closure: the function calls it or passes it on
+to another function parameter, but cannot store or return it. A parameter
+that keeps the function it is given is `sink f: fn(T) R`, and takes a named
+function only. A named function goes anywhere a closure does.
+
+The variables a closure uses are checked where it is used, made, called or
+passed on: an owned one must still be owned there, and one it changes is
+changed there, as by an inout argument, so the closure cannot grow a
+buffer a `for` loop is iterating or a slice is viewing (E137, E149). One
+that only writes plain elements may run inside a loop over them, as the
+same write may, but not while a slice of them is used later (E149). No other argument of the same call may be a
+variable it changes, nor one passed as inout be a variable it uses or that
+a slice it uses views (E117). A closure that calls another uses what that
+one uses. Inside the
+closure an owned variable from outside is borrowed: it may be changed in
+place (`a.push(&xs, v)`), not moved or freed (E139).
+
+```egg
+// expect: 2 15
+// expect: 3 30 50
+// expect: true 6
+uses io, alloc
+
+fn count_if(xs: []i64, f: fn(i64) bool) i64 {
+    var n: i64 = 0
+    for (xs) |x| {
+        if (f(x)) {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+fn each(xs: []i64, f: fn(i64) void) void {
+    for (xs) |x| {
+        f(x)
+    }
+}
+
+fn some(comptime T: type, xs: []T, f: fn(T) bool) bool {
+    for (xs) |x| {
+        if (f(x)) {
+            return true
+        }
+    }
+    return false
+}
+
+fn main(io: Io, a: Allocator) void {
+    const xs = [5]i64{ 1, 2, 3, 4, 5 }
+    const limit: i64 = 3
+    var total: i64 = 0
+    each(xs[0..], fn(x: i64) void {
+        total = total + x
+    })
+    io.print(count_if(xs[0..], fn(x: i64) bool {
+        return x > limit
+    }), " ", total)
+    var odd: Buf(i64) = .empty
+    defer a.free(odd)
+    each(xs[0..], fn(x: i64) void {
+        if (x % 2 == 1) {
+            a.push(&odd, x * 10)
+        }
+    })
+    io.print(@len(odd), " ", odd[1], " ", odd[2])
+    const big = fn(x: i64) bool {
+        return x > 5
+    }
+    io.print(some(i64, xs[0..], fn(x: i64) bool {
+        return x == 4
+    }), " ", count_if(xs[0..], big) + 6)
+}
+```
+
+```egg
+// error: E116
+fn keep(f: fn(i64) bool) fn(i64) bool {
+    return f
+}
+
+fn main() i64 {
+    return 0
+}
+```
 
 ## 20. extern fn
 
@@ -4020,7 +4118,7 @@ fn main(io: Io, a: Allocator) void {
 
 ## 22. Not yet
 
-Closures, `x.?`, optional owned fields (`?Db` in a struct), many-item
+Closures that outlive the function they are written in, `x.?`, optional owned fields (`?Db` in a struct), many-item
 pointers, reflection beyond
 `@sizeOf`/`@typeName`, private (non-`pub`) names, distinct types made from
 anything but a number type, bool or str, and capabilities other
