@@ -101,6 +101,7 @@ module Egg
   MethodCall = Struct.new(:obj, :name, :args, :line, :col, :ty, :info)   # a.m(...) / Type.f(...)
   StructLit  = Struct.new(:type, :fields, :line, :col, :ty, :info)       # P{ .x = 1 }; fields: [[name, expr, line, col]]
   ArrayLit   = Struct.new(:type, :items, :line, :col, :ty, :info)        # [3]i64{ 1, 2, 3 }
+  BufLit     = Struct.new(:items, :line, :col, :ty, :info)               # a Buf's elements, read back by comptime.rb (never parsed)
   EnumLit    = Struct.new(:name, :line, :col, :ty, :info)                # .red
   ErrorLit   = Struct.new(:name, :line, :col, :ty, :info)                # error.NotFound
   AddrOf     = Struct.new(:expr, :line, :col, :ty, :info)                # &x, for inout arguments

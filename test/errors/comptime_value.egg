@@ -1,13 +1,30 @@
-// error: E159 @9
-// A comptime value is written into the program: not a buffer.
+// error: E159 @17
+// error: E159 @18
+// error: E159 @19
+// A comptime value that owns memory is static data: only a top-level
+// constant may hold one. An owned optional, and a MultiArrayList, cannot.
 uses io, alloc
 
 fn make(a: Allocator) Buf(u8) {
     return a.concat("x", "y")
 }
 
-const B = comptime make(@comptimeAllocator())
+const P = struct {
+    x: i64
+}
 
 fn main(io: Io) void {
-    io.print(1)
+    io.print(@len(comptime make(@comptimeAllocator())))
+    const m: ?Buf(u8) = comptime null_buf()
+    const s = comptime list()
+    _ = m
+    _ = s
+}
+
+fn null_buf() ?Buf(u8) {
+    return null
+}
+
+fn list() MultiArrayList(P) {
+    return .empty
 }

@@ -949,7 +949,11 @@ module Egg
       end
       case e
       in Var[name:, line:, col:]
-        use(name, line, col, borrow) if @decl.key?(name) && owned?(e.ty)
+        if @decl.key?(name)
+          use(name, line, col, borrow) if owned?(e.ty)
+        elsif !borrow && owned?(e.ty) && static_const?(e)
+          static_moved(e, line, col)
+        end
       in Field[info: { buf_empty: true }] then nil
       in IntLit | FloatLit | BoolLit | StrLit | EnumLit | ErrorLit | TypeExpr | NullLit | StructTypeExpr | ComptimeExpr then nil
       in Unary[operand:] then walk(operand)
@@ -1301,7 +1305,28 @@ module Egg
       @checker.shared_get?(e) ? e.obj : nil
     end
 
+    # A constant comptime made that owns memory: static data, which every
+    # use only borrows (codegen_c.rb, static_const).
+    def static_const?(e)
+      e.is_a?(Var) || e.is_a?(Field) ? !e.info.nil? && !e.info[:const].nil? : false
+    end
+
+    def static_moved(e, line, col)
+      r = e
+      r = r.obj while r.is_a?(Field) || r.is_a?(Index)
+      r = e if static_const?(e)
+      what = r.equal?(e) ? "'#{place_text(e)}' is a comptime constant" : "'#{place_text(e)}' is part of the comptime constant '#{place_text(r)}'"
+      err("E139", "#{what}, static data the program only reads; it cannot be moved or freed. Borrow it, or copy what you need", line, col)
+    end
+
     def moved_out(e, line, col)
+      # SQ.items, T.kids[0]: part of a static constant.
+      r = e
+      r = r.obj while r.is_a?(Field) || r.is_a?(Index)
+      if static_const?(r) || static_const?(e)
+        static_moved(e, line, col)
+        return
+      end
       holder = shared_holder(e)
       unless holder.nil?
         h = place_text(holder)

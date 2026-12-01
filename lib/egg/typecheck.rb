@@ -554,6 +554,8 @@ module Egg
           err("E150", "a `comptime` constant is not known while types and signatures are read (as in [N]T): use a literal or integer arithmetic there", c.line, c.col)
           return "error"
         end
+        # Only here may it own memory: a static constant (check_comptime).
+        @static_const = c.value
         t = check_expr(c.value, declared)
         expect_type(declared, t, c.value) unless declared.nil? || t == "error"
         c.lit = c.value
@@ -4983,8 +4985,13 @@ module Egg
       func.body = Block.new([Return.new(e.expr, e.line, e.col)])
       @concrete << sig
       result = t.start_with?("!") ? @types[t].inner : t
-      unless comptime_value?(result)
-        err("E159", "a comptime value is a number, bool, str, enum, or a struct, union, array or optional of those (not #{result}): it must be written into the program as it is", e.line, e.col)
+      static = @static_const.equal?(e)
+      unless comptime_value?(result, true)
+        err("E159", "a comptime value is a number, bool, str, enum, Buf, or a struct, union, array or optional of those (not #{result}): it must be written into the program as it is", e.line, e.col)
+        return "error"
+      end
+      if !static && owned?(result)
+        err("E159", "a comptime #{result} owns memory, so it can only be a top-level constant (const X = comptime f(...)): the program reads it as static data", e.line, e.col)
         return "error"
       end
       e.info[:sig] = sig
@@ -4992,21 +4999,31 @@ module Egg
       result
     end
 
-    # Whether values of t can be written as literals: no buffers, slices
-    # but str, pointers, functions or capabilities.
-    def comptime_value?(t, seen = {})
+    # Whether values of t can be written into the program: no slices but
+    # str, pointers, functions or capabilities. owning: also buffers and
+    # owned structs (a static constant's data), but none of the built-in
+    # owned kinds that hold a handle (a channel's end, Shared, Atomic, a
+    # ConcurrentMap, a file or socket) nor a MultiArrayList.
+    def comptime_value?(t, owning = false, seen = {})
       return true if t == "void" && seen.any?
-      return false if seen[t]
+      # A type in itself (a tree: Node { kids: Buf(Node) }) is judged
+      # where it was first met; the cycle goes through a buffer.
+      return true if seen[t]
       info = @types[t]
       return false if info.nil?
+      inner = seen.merge(t => true)
       case info.kind
-      when :distinct then comptime_value?(under(t), seen.merge(t => true))
+      when :distinct then comptime_value?(under(t), owning, inner)
       when :prim then num?(t) || t == "bool" || t == "str"
       when :enum then true
-      when :array, :opt then comptime_value?(info.elem || info.inner, seen.merge(t => true))
+      when :array then comptime_value?(info.elem, owning, inner)
+      # An owned optional is unwrapped where it is made (E133).
+      when :opt then !owned?(info.inner) && comptime_value?(info.inner, owning, inner)
+      when :buf then owning && comptime_value?(info.elem, owning, inner)
       when :struct, :union
-        return false if info.resource || info.ext
-        (info.fields || []).all? { |_, ft, _| comptime_value?(ft, seen.merge(t => true)) }
+        return false if info.ext || chan_end?(t) || self_ending?(t) || FILE_TYPES.key?(t) || CAP_METHODS.key?(t)
+        return false if info.resource && !owning
+        (info.fields || []).all? { |_, ft, _| comptime_value?(ft, owning, inner) }
       else false
       end
     end
