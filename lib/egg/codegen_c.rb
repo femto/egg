@@ -1461,8 +1461,10 @@ module Egg
       # key gives its SipHash key; no seed changes what a program prints.
       # A map made at comptime gets a negative seed, keyed without the
       # process's key, so that the program finds its keys where the
-      # comptime program put them: it is static data, read-only, so no
-      # one can add keys that all land in one place.
+      # comptime program put them. That key is public, but the map is
+      # static data, read-only: no one can add keys that pile up in one
+      # place, and a lookup costs at most the longest run of occupied
+      # slots it was built with.
       "egg_hash_key" => <<~C,
         static uint64_t egg_hash_k[2];
         static uint64_t egg_hash_mix(uint64_t x) {

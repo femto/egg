@@ -1901,8 +1901,10 @@ a `sink` parameter or `sink self` method, `var b = NAME`, a return).
 Comptime code may read one too, as the program does. Its
 buffers' elements are read-only memory. A map made in comptime code hashes
 under a key fixed for every build rather than one chosen when the
-program runs, so the program finds its keys; since no key can be added
-to it, no one can choose keys that all land in one place.
+program runs, so the program finds its keys. The key is public, but no
+key can be added to the map, so no one can make keys pile up in one
+place (HashDoS); a lookup costs at most the longest run of occupied
+slots in the table as it was built.
 
 ```egg
 // expect: 832040
