@@ -1,0 +1,15 @@
+// error: E160 @11
+// An address differs from one run to the next: not a comptime value.
+uses io
+
+allow unsafe
+
+fn where_is(s: str) usize {
+    return @intFromPtr(@strPtr(s))
+}
+
+const W = comptime where_is("x")
+
+fn main(io: Io) void {
+    io.print(W > 0)
+}

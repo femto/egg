@@ -1,0 +1,14 @@
+// error: E118 @13
+// comptime f() already turns an error into a compile error: no try.
+uses io
+
+fn parse(s: str) !i64 {
+    if (@len(s) == 0) {
+        return error.Empty
+    }
+    return @len(s)
+}
+
+fn main(io: Io) void {
+    io.print(comptime (try parse("ab")))
+}

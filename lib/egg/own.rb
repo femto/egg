@@ -951,7 +951,7 @@ module Egg
       in Var[name:, line:, col:]
         use(name, line, col, borrow) if @decl.key?(name) && owned?(e.ty)
       in Field[info: { buf_empty: true }] then nil
-      in IntLit | FloatLit | BoolLit | StrLit | EnumLit | ErrorLit | TypeExpr | NullLit | StructTypeExpr then nil
+      in IntLit | FloatLit | BoolLit | StrLit | EnumLit | ErrorLit | TypeExpr | NullLit | StructTypeExpr | ComptimeExpr then nil
       in Unary[operand:] then walk(operand)
       in Binary[op: "==" | "!=" | "<" | "<=" | ">" | ">=", lhs:, rhs:]
         # Comparing (text, the only owned values these take) only reads.

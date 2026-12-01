@@ -223,7 +223,8 @@ module Egg
     # const Name = distinct T, distinct T { fn method(...) R { ... } }
     # const name = @import("file.egg")
     # const Name = T, another name for the type T
-    # const NAME = 8192, const NAME: i32 = 0: a value (ConstDecl)
+    # const NAME = 8192, const NAME: i32 = 0, const NAME = comptime f(): a
+    # value (ConstDecl)
     def parse_type_decl
       expect_kw("const")
       name = expect(:ident, "type name")
@@ -236,7 +237,7 @@ module Egg
         return ConstDecl.new(name.text, type, value, name.line, name.col)
       end
       expect_op("=")
-      if at?(:int) || at?(:float) || at?(:string) || kw?("true") || kw?("false") || op?("-") || op?("~") || op?("(") || op?(".") || const_arithmetic? || const_call?
+      if at?(:int) || at?(:float) || at?(:string) || kw?("true") || kw?("false") || kw?("comptime") || op?("-") || op?("~") || op?("(") || op?(".") || const_arithmetic? || const_call?
         value = parse_expr
         end_stmt
         return ConstDecl.new(name.text, nil, value, name.line, name.col)
@@ -774,6 +775,10 @@ module Egg
       if kw?("try")
         t = advance
         return Try.new(parse_unary, t.line, t.col)
+      end
+      if kw?("comptime")
+        t = advance
+        return ComptimeExpr.new(parse_unary, t.line, t.col)
       end
       if op?("&")
         t = advance

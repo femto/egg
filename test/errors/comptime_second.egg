@@ -1,0 +1,17 @@
+// error: E160 @16
+// A panic is reported at the comptime expression that ran into it, not
+// at the first.
+uses io
+
+fn one() i64 {
+    return 1
+}
+
+fn boom(n: i64) i64 {
+    return n * 4611686018427387904
+}
+
+fn main(io: Io) void {
+    io.print(comptime one())
+    io.print(comptime boom(3))
+}

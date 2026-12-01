@@ -10,6 +10,7 @@ require_relative "egg/typecheck"
 require_relative "egg/caps"
 require_relative "egg/own"
 require_relative "egg/codegen_c"
+require_relative "egg/comptime"
 
 module Egg
   # Result of compiling one source file to C.
@@ -37,6 +38,8 @@ module Egg
     caps = CapChecker.new(checker)
     # Capabilities and ownership are checked only on a well-typed program.
     diags = caps.check + OwnershipChecker.new(checker).check if diags.empty?
+    # comptime expressions are run only once all of that holds.
+    diags = Comptime.new(program, checker).evaluate if diags.empty?
     CheckResult.new(program, checker, caps, diags)
   end
 

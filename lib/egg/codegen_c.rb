@@ -3801,6 +3801,17 @@ module Egg
       @used.key?("egg_random_fill")
     end
 
+    # For the comptime program (comptime.rb): whether the C uses a helper,
+    # and whether it has the function c_name.
+    def builtin_used?(name)
+      (@builtins_used || {}).key?(name)
+    end
+
+    # The extern fns the generated code calls, by C name.
+    def externs_called
+      (@externs_called || {}).keys
+    end
+
     # Functions are emitted from roots (main) to what their code refers to:
     # calls, function values, and the deinit a drop runs. What nothing
     # reaches is checked but not handed to the C compiler, so a program
@@ -3808,7 +3819,15 @@ module Egg
     # would pass its exported functions as the roots instead.
     attr_reader :skipped
 
-    def generate(roots = [@checker.main_sig])
+    # The comptime program (comptime.rb): sigs are the functions of the
+    # comptime expressions, and main prints what each gives (ct_put).
+    def generate_comptime(sigs)
+      @ct_puts = {}
+      @ct_put_text = []
+      generate(sigs, sigs)
+    end
+
+    def generate(roots = [@checker.main_sig], comptime = nil)
       @checker.erase_distinct
       @by_c_name = @checker.concrete.to_h { |sig| [sig.c_name, sig] }
       @wanted = []
@@ -3827,9 +3846,15 @@ module Egg
       # By where they are declared: an instance of a generic function is a
       # copy of its AST, and one emitted instance is enough.
       kept = emitted.to_h { |sig| [[sig.func.mod, sig.func.line], true] }
-      @skipped = @checker.concrete.map { |sig| [sig.func.mod, sig.func.line] }.uniq.reject { |k| kept[k] }
+      # A comptime expression's function is no function of the source: it
+      # is not one left out.
+      @skipped = @checker.concrete.reject { |sig| sig.c_name.start_with?("egg_comptime_") }.map { |sig| [sig.func.mod, sig.func.line] }.uniq.reject { |k| kept[k] }
       @out = emitted.map { |sig| @bodies[sig] }.join
-      gen_entry
+      if comptime.nil?
+        gen_entry
+      else
+        gen_comptime_entry(comptime)
+      end
       body = @out
 
       @out = +""
@@ -3874,6 +3899,7 @@ module Egg
       emit_drops(out)
       emit_dups(out)
       @cmap_fns.each_value { |_, text| out << text << "\n" }
+      (@ct_put_text || []).each { |text| out << text }
       out << body
       out
     end
@@ -4591,6 +4617,69 @@ module Egg
       [(size + align - 1) / align * align, align]
     end
 
+    # main of the comptime program: each comptime expression's value in
+    # turn, one line each, as ct_put writes it; an error union first gives
+    # its error id (0 for none).
+    def gen_comptime_entry(sigs)
+      @out << "int main(void) {\n"
+      sigs.each do |sig|
+        if sig.ret.start_with?("!")
+          inner = @types[sig.ret].inner
+          @out << "    { #{c_type(sig.ret)} r = #{sig.c_name}(); printf(\"%d \", (int)r.err);"
+          @out << " if (!r.err) #{ct_put(inner)}(r.value);" unless inner == "void"
+          @out << " }\n"
+        else
+          @out << "    #{ct_put(sig.ret)}(#{sig.c_name}());\n"
+        end
+        # Flushed, so that a panic or a timeout after it is known to be
+        # in the next expression (comptime.rb counts the lines).
+        @out << "    printf(\"\\n\");\n    fflush(stdout);\n"
+      end
+      @out << "    return 0;\n}\n"
+      nil
+    end
+
+    # The C function that prints a value of type t for the comptime
+    # program: numbers in decimal (floats as %a, exactly), bools 0 or 1, a
+    # str as its length, ':' and its bytes in hex, an enum's index, then
+    # struct fields, array elements, an optional's 0 or 1 and its value, a
+    # union's tag and its payload, each followed by a space.
+    def ct_put(t)
+      return @ct_puts[t] if @ct_puts.key?(t)
+      name = "egg_ct_put_#{@ct_puts.length}"
+      @ct_puts[t] = name
+      info = @types[t]
+      ct = c_type(t)
+      body = if INT_C.key?(t)
+               signed = t.start_with?("i")
+               signed ? "    printf(\"%lld \", (long long)v);\n" : "    printf(\"%llu \", (unsigned long long)v);\n"
+             elsif FLOAT_C.key?(t)
+               "    printf(\"%a \", (double)v);\n"
+             elsif t == "bool"
+               "    printf(\"%d \", v ? 1 : 0);\n"
+             elsif t == "str"
+               "    printf(\"%lld:\", (long long)v.len);\n    for (int64_t i = 0; i < v.len; i++) printf(\"%02x\", (unsigned char)v.ptr[i]);\n    printf(\" \");\n"
+             else
+               case info.kind
+               when :enum then "    printf(\"%d \", (int)v);\n"
+               when :struct
+                 info.fields.map { |f, ft, _| "    #{ct_put(ft)}(v.f_#{f});\n" }.join
+               when :array
+                 "    for (int64_t i = 0; i < #{info.len}; i++) #{ct_put(info.elem)}(v.a[i]);\n"
+               when :opt
+                 "    printf(\"%d \", v.has ? 1 : 0);\n    if (v.has) #{ct_put(info.inner)}(v.value);\n"
+               when :union
+                 arms = info.fields.each_with_index.map do |(m, ft, _), i|
+                   ft == "void" ? nil : "    if (v.tag == #{i}) #{ct_put(ft)}(v.u.m_#{m});\n"
+                 end
+                 "    printf(\"%d \", (int)v.tag);\n" + arms.compact.join
+               else raise "codegen: no comptime value of type #{t}"
+               end
+             end
+      @ct_put_text << "static void #{name}(#{ct} v) {\n#{body}}\n"
+      name
+    end
+
     # main's capability parameters are made here: the runtime is where
     # capabilities come from.
     def gen_entry
@@ -5147,10 +5236,12 @@ module Egg
       in Field[info: { fn_ref: String => c_name }]
         want(c_name)
         c_name
+      # A constant has its declared type: const N: ?i64 = comptime 1 is
+      # a ?i64 holding an i64 literal.
       in Var[info: { const: c }]
-        expr(c.lit)
+        coerce(expr(c.lit), c.lit.ty, c.ty)
       in Field[info: { const: c }]
-        expr(c.lit)
+        coerce(expr(c.lit), c.lit.ty, c.ty)
       in Var[name:]
         var_ref(name)
       in Unary[op:, operand:, info: { neg_lit: true }]
@@ -5224,6 +5315,17 @@ module Egg
         info[:error_id].to_s
       in NullLit
         @types[e.ty].kind == :opt ? "((#{c_type(e.ty)}){ .has = false })" : "((#{c_type(e.ty)})0)"
+      in ComptimeExpr[info: { lit: lit }]
+        # What the comptime program gave, as a literal (comptime.rb).
+        coerce(expr(lit), lit.ty, e.ty)
+      in ComptimeExpr[info: { sig: sig }]
+        # In the comptime program itself: its function is run, and a !T
+        # gives its T (an error is a panic, and so a compile error).
+        want(sig.c_name)
+        return "#{sig.c_name}()" unless sig.ret.start_with?("!")
+        r = hoist("#{sig.c_name}()", sig.ret)
+        line("if (#{r}.err) #{helper('egg_panic')}(\"a comptime expression inside this one gave an error\");")
+        "#{r}.value"
       in AddrOf[expr: place]
         "(&#{lvalue(place)})"
       in Deref
@@ -5392,7 +5494,7 @@ module Egg
 
     def constant?(e)
       case e
-      in IntLit | FloatLit | BoolLit | StrLit | EnumLit | NullLit | ErrorLit then true
+      in IntLit | FloatLit | BoolLit | StrLit | EnumLit | NullLit | ErrorLit | ComptimeExpr then true
       else false
       end
     end
@@ -5401,6 +5503,8 @@ module Egg
     # is hoisted into a temporary, so the call happens here and now.
     # The function called c_name is needed: emit it (once).
     def want(c_name)
+      @extern_names ||= @checker.externs.to_h { |x| [x.c_name, true] }
+      (@externs_called ||= {})[c_name] = true if @extern_names[c_name]
       sig = @by_c_name[c_name]
       return if sig.nil? || @bodies.key?(sig)
       @bodies[sig] = nil
@@ -6489,7 +6593,10 @@ module Egg
                t = args[0].ty
                case m
                when "Allocator.float_str" then line("#{helper('egg_append_float')}(#{fields}, (double)#{codes[0]}, #{t == 'f32'});")
-               when "Allocator.str_from_c" then line("#{helper('egg_append_cstr')}(#{fields}, #{codes[0]});")
+               when "Allocator.str_from_c"
+                 # It reads through a pointer, as p.* does (comptime.rb).
+                 (@builtins_used ||= {})["str_from_c"] = true
+                 line("#{helper('egg_append_cstr')}(#{fields}, #{codes[0]});")
                else
                  fn, cast = t.start_with?("i") ? ["egg_append_int", "int64_t"] : ["egg_append_uint", "uint64_t"]
                  line("#{helper(fn)}(#{fields}, (#{cast})#{codes[0]});")
@@ -6504,8 +6611,10 @@ module Egg
     end
 
     def builtin(e, name, args)
+      (@builtins_used ||= {})[name] = true
       a = args[0]
       case name
+      when "comptimeAllocator" then "((#{c_type('Allocator')}){ 0 })"
       when "ptrAdd" then "(#{expr(a)} + #{expr(args[1])})"
       when "ptrCast" then "((#{c_type(e.ty)})(void *)#{expr(args[1])})"
       when "strPtr" then "((uint8_t *)#{expr(a)}.ptr)"
@@ -6775,6 +6884,7 @@ module Egg
       case e
       in Var[name:] then var_ref(name)
       in Deref[expr: ptr]
+        (@builtins_used ||= {})["deref"] = true
         # Checked: a null pointer panics instead of crashing.
         p = place?(ptr) ? lvalue(ptr) : hoist(expr(ptr), ptr.ty)
         "(*(#{p} != NULL ? #{p} : (#{c_type(ptr.ty)})#{helper('egg_null_deref')}()))"

@@ -175,7 +175,8 @@ module Egg
                       "ptrAdd" => 2, "ptrCast" => 2, "intFromPtr" => 1, "ptrFromInt" => 2, "strPtr" => 1,
                       "bufPtr" => 1, "sliceFromPtr" => 2, "parseF64" => 1, "secureZero" => 1,
                       "mulWide" => 2, "hashSeed" => 0, "hash" => 2, "eql" => 2, "keyBytes" => 2, "checkKey" => 1,
-                      "floatBits" => 1, "hasDecl" => 2, "hasField" => 2, "clockNow" => 0, "clockMonotonic" => 0, "randomFill" => 1 }.freeze
+                      "floatBits" => 1, "hasDecl" => 2, "hasField" => 2, "clockNow" => 0, "clockMonotonic" => 0, "randomFill" => 1,
+                      "comptimeAllocator" => 0 }.freeze
     # Builtins only the standard library may call: std/text's parse_float
     # is @parseF64, which the C library's strtod rounds; std/map hashes a
     # key with @hash under a seed of its own from @hashSeed; std/time's now
@@ -220,7 +221,7 @@ module Egg
     # Prefixes of generated C names.
     C_PREFIXES = %w[egg_ fn_ ty_ v_ f_ m_ _t].freeze
 
-    attr_reader :diagnostics, :types, :type_order, :concrete, :error_names, :main_sig, :modules, :externs
+    attr_reader :diagnostics, :types, :type_order, :concrete, :error_names, :main_sig, :modules, :externs, :comptimes
 
     def initialize(program)
       @program = program
@@ -236,6 +237,8 @@ module Egg
       @generic_fns = {}    # name -> Func with comptime parameters
       @sigs = {}           # key -> Sig ("f", "Point.len", "max(i64)", "Pair(i64).sum")
       @concrete = []       # Sigs whose bodies are checked, in order: code to emit
+      @comptimes = []      # ComptimeExprs, for the comptime program (comptime.rb)
+      @in_comptime = 0     # how many comptime expressions are being checked
       @queue = []
       @error_names = []    # error.X names; the id of X is its index + 1
       @c_names = {}
@@ -261,6 +264,12 @@ module Egg
 
     def check
       collect
+      # Every constant is checked, whether anything uses it or not, once
+      # the signatures are known: a `comptime f(...)` one, or one that
+      # names it, calls f. A type or signature that needs a constant
+      # before then evaluates it on the spot (const_type).
+      @sigs_ready = true
+      @consts.each_value { |c| const_type(c) }
       until @queue.empty?
         sig = @queue.shift
         check_body(sig)
@@ -344,8 +353,6 @@ module Egg
       end
       # Types first (so signatures can refer to them), then signatures.
       @decls.each_value { |d| decl_type(d) }
-      # Every constant is checked, whether anything uses it or not.
-      @consts.each_value { |c| const_type(c) }
       @program.funcs.each do |f|
         sig = @sigs[f.name]
         next if sig.nil? || sig.func != f
@@ -540,6 +547,18 @@ module Egg
     def eval_const(c)
       declared = c.type.nil? ? nil : resolve_type(c.type, c.line, c.col)
       return "error" if declared == "error"
+      if c.value.is_a?(ComptimeExpr)
+        # const X = comptime f(...): any value comptime can give, once the
+        # functions it may call are known (not in a type, such as [X]u8).
+        unless @sigs_ready
+          err("E150", "a `comptime` constant is not known while types and signatures are read (as in [N]T): use a literal or integer arithmetic there", c.line, c.col)
+          return "error"
+        end
+        t = check_expr(c.value, declared)
+        expect_type(declared, t, c.value) unless declared.nil? || t == "error"
+        c.lit = c.value
+        return declared || t
+      end
       unless declared.nil? || num?(declared) || %w[bool str].include?(declared) || @types[declared]&.kind == :enum
         err("E150", "a constant is a number, bool, str or enum, not a #{declared}", c.line, c.col)
         return "error"
@@ -574,7 +593,7 @@ module Egg
           err("E150", "'#{w.op}' wraps at the width of a type, and constant arithmetic is exact, on i64: write the value, or compute it in a function", w.line, w.col)
           return "error"
         end
-        err("E150", "a top-level constant must be known when compiling: a number, bool, text or enum literal, another constant, or integer arithmetic on those", v.line, v.col)
+        err("E150", "a top-level constant must be known when compiling: a number, bool, text or enum literal, another constant, or integer arithmetic on those; to compute one, write `comptime f(...)`", v.line, v.col)
         return "error"
       end
       v.info ||= {}
@@ -2130,7 +2149,11 @@ module Egg
       in Defer[expr:, err:, line:, col:]
         what = err ? "errdefer" : "defer"
         if err && !@current.ret.start_with?("!") && @current.ret != "error"
-          err("E118", "'errdefer' runs when the function returns an error, but '#{@current.func.name}' returns #{@current.ret}; use defer", line, col)
+          if @current.func.name.start_with?("comptime#")
+            err("E118", "'errdefer' runs when a function returns an error, and a comptime expression is not one; use defer", line, col)
+          else
+            err("E118", "'errdefer' runs when the function returns an error, but '#{@current.func.name}' returns #{@current.ret}; use defer", line, col)
+          end
         end
         t = check_expr(expr)
         if contains_try?(expr)
@@ -2946,6 +2969,8 @@ module Egg
       in StructTypeExpr[line:, col:]
         err("E120", "'struct { ... }' is only allowed as the body of a type function", line, col)
         "error"
+      in ComptimeExpr
+        check_comptime(e, expected)
       else
         raise "typecheck: unhandled expression #{e.class}"
       end
@@ -4551,7 +4576,7 @@ module Egg
     def mentions?(e, name)
       case e
       in Var[name: n] then n == name
-      in IntLit | FloatLit | BoolLit | StrLit | EnumLit | ErrorLit | TypeExpr then false
+      in IntLit | FloatLit | BoolLit | StrLit | EnumLit | ErrorLit | TypeExpr | ComptimeExpr then false
       in Unary[operand:] then mentions?(operand, name)
       in Binary[lhs:, rhs:] then mentions?(lhs, name) || mentions?(rhs, name)
       in Call[args:] then args.any? { |a| mentions?(a, name) }
@@ -4578,7 +4603,7 @@ module Egg
     def contains_try?(e, in_loop = false)
       case e
       in Try then true
-      in Var | IntLit | FloatLit | BoolLit | StrLit | EnumLit | ErrorLit | TypeExpr | NullLit then false
+      in Var | IntLit | FloatLit | BoolLit | StrLit | EnumLit | ErrorLit | TypeExpr | NullLit | ComptimeExpr then false
       in Unary[operand:] then contains_try?(operand, in_loop)
       in Binary[lhs:, rhs:] then contains_try?(lhs, in_loop) || contains_try?(rhs, in_loop)
       in Call[args:] then args.any? { |a| contains_try?(a, in_loop) }
@@ -4917,6 +4942,75 @@ module Egg
       true
     end
 
+    # ---- comptime -----------------------------------------------------
+
+    # comptime e: e is checked as the body of a function of no parameters,
+    # in the scope of the top level only (no locals, which have no value
+    # yet), and that function is run when compiling (comptime.rb). Its
+    # type is e's, unwrapped once if e is a !T (an error is a compile
+    # error), and must be a value that can be written as a literal.
+    def check_comptime(e, expected)
+      if contains_try?(e.expr)
+        # Its function would return from inside e: there is nothing to
+        # return to, and comptime already turns an error into a compile
+        # error.
+        err("E118", "comptime gives the value of a !T itself, and an error is a compile error: write `comptime f()`, not `comptime (try f())` (nor a catch or orelse that returns)", e.line, e.col)
+        return "error"
+      end
+      @comptime_count = (@comptime_count || 0) + 1
+      name = "comptime##{@comptime_count}"
+      func = Func.new(name, [], nil, Block.new([]), e.line, e.col, nil, @mod.prefix)
+      sig = new_sig(name, func, "egg_comptime_#{@comptime_count}", @tenv, @this, nil)
+      sig.params = []
+      # Its result type is known once e is checked; until then it returns
+      # nothing, so that what asks (an errdefer in a catch block) has an
+      # answer.
+      sig.ret = "void"
+      saved = [@current, @scopes, @loop_depth]
+      @current = sig
+      @scopes = [{}]
+      @loop_depth = 0
+      @in_comptime += 1
+      begin
+        inner = expected.nil? || expected == "error" ? nil : expected
+        t = check_expr(e.expr, inner)
+      ensure
+        @in_comptime -= 1
+        @current, @scopes, @loop_depth = saved
+      end
+      return "error" if t == "error"
+      sig.ret = t
+      func.body = Block.new([Return.new(e.expr, e.line, e.col)])
+      @concrete << sig
+      result = t.start_with?("!") ? @types[t].inner : t
+      unless comptime_value?(result)
+        err("E159", "a comptime value is a number, bool, str, enum, or a struct, union, array or optional of those (not #{result}): it must be written into the program as it is", e.line, e.col)
+        return "error"
+      end
+      e.info[:sig] = sig
+      @comptimes << e
+      result
+    end
+
+    # Whether values of t can be written as literals: no buffers, slices
+    # but str, pointers, functions or capabilities.
+    def comptime_value?(t, seen = {})
+      return true if t == "void" && seen.any?
+      return false if seen[t]
+      info = @types[t]
+      return false if info.nil?
+      case info.kind
+      when :distinct then comptime_value?(under(t), seen.merge(t => true))
+      when :prim then num?(t) || t == "bool" || t == "str"
+      when :enum then true
+      when :array, :opt then comptime_value?(info.elem || info.inner, seen.merge(t => true))
+      when :struct, :union
+        return false if info.resource || info.ext
+        (info.fields || []).all? { |_, ft, _| comptime_value?(ft, seen.merge(t => true)) }
+      else false
+      end
+    end
+
     # ---- builtins -----------------------------------------------------
 
     def check_builtin(e, name, args, expected, line, col)
@@ -4931,6 +5025,10 @@ module Egg
       unless BUILTINS.include?(name) && (!STD_BUILTINS.include?(name) || @mod.root == STD_ROOT)
         err("E112", "unknown builtin '@#{name}' (builtins: #{(BUILTINS - STD_BUILTINS).map { |b| "@#{b}" }.join(', ')}, and @This, @import)", line, col)
         return check_all_error(args)
+      end
+      if name == "comptimeAllocator" && @in_comptime.zero?
+        err("E158", "@comptimeAllocator() is the Allocator of comptime code: only inside a comptime expression", line, col)
+        return "error"
       end
       arity = BUILTIN_ARITY[name]
       if args.length != arity
@@ -5065,6 +5163,8 @@ module Egg
         end
         e.info[:len] = @types[t]&.len
         "i64"
+      when "comptimeAllocator"
+        "Allocator"
       when "mulWide"
         # @mulWide(a, b): the whole 128-bit product of two u64, as
         # [2]u64{ low half, high half }; for bignum and field arithmetic.

@@ -1,0 +1,14 @@
+// error: E158 @13
+// @comptimeAllocator() is only for comptime code.
+uses io, alloc
+
+fn count(a: Allocator) i64 {
+    var b: Buf(u8) = .empty
+    defer a.free(b)
+    a.append_str(&b, "abc")
+    return @len(b)
+}
+
+fn main(io: Io) void {
+    io.print(count(@comptimeAllocator()))
+}

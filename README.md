@@ -546,6 +546,9 @@ From v2:
 - Optionals `?T`: `null` or a T, unwrapped with `orelse` (a value, or
   `orelse return` / `break` / `continue`); `a.pop(&b)` returns a `?T`,
   `null` when b is empty
+- `comptime f(...)`: a value worked out when compiling (generated as C,
+  compiled and run by eggc) and written into the program;
+  `const N = comptime f(...)` makes it a constant
 
 From v1:
 

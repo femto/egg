@@ -1,0 +1,13 @@
+// error: E160 @9
+// comptime code that panics is a compile error where it is run.
+uses io
+
+fn big(n: i64) i64 {
+    return n * 4611686018427387904
+}
+
+const X = comptime big(3)
+
+fn main(io: Io) void {
+    io.print(X)
+}

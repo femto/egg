@@ -1,0 +1,13 @@
+// error: E160 @9
+// C may do anything: comptime code does not call it.
+uses io
+
+allow unsafe
+
+extern fn answer_from_c(x: i64) i64
+
+const A = comptime answer_from_c(-3)
+
+fn main(io: Io) void {
+    io.print(A)
+}

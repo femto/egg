@@ -1861,6 +1861,101 @@ fn main(io: Io) void {
 }
 ```
 
+**Values worked out when compiling.** `comptime e` is e computed when
+the program is compiled: its value is written into the program, as if
+it had been typed there. e is ordinary code, checked and run as code is
+at run time (the compiler generates it as C, compiles it with `$CC` and
+runs it), so it means exactly what it would mean then. It sees the top
+level only (functions, types and constants; a local has no value yet, so
+naming one is E101), and the only capability it has is an Allocator,
+`@comptimeAllocator()`, which exists nowhere else (E158). `const NAME =
+comptime f(...)` makes such a value a top-level constant of any type
+comptime may give.
+
+Its value must be one a program can hold as written: a number, `bool`,
+`str`, an enum, or a struct, union, array or optional of those (E159). A
+buffer may be built while comptime code runs, but not given back. If e
+is a `!T`, its value is the T, and an error is a compile error (so
+`comptime (try f())` is E118: write `comptime f()`). So are a panic, a
+float that is not finite, comptime code that runs longer than 10
+seconds, and code that reads the clock, random bytes or an address
+(`@intFromPtr`) or calls an `extern fn`, which would make each build of
+the program different, and code that uses pointers (the builtins of
+`allow unsafe`, `p.*`): eggc runs comptime code whenever it checks a
+program, in an editor too, so it must be safe Egg, which can compute,
+allocate and panic but not reach the system (all E160). Maps hash under a fixed key there, for
+the same reason. A `comptime` constant is not known while types are
+read, so it cannot be an array's length (E150).
+
+```egg
+// expect: 832040
+// expect: 4 9
+// expect: 328350
+uses alloc, io
+
+const Square = struct {
+    side: i64
+    area: i64
+}
+
+fn fib(n: i64) i64 {
+    if (n < 2) {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn square(side: i64) Square {
+    return Square{ .side = side, .area = side * side }
+}
+
+fn sum_of_squares(a: Allocator, n: i64) i64 {
+    var b: Buf(i64) = .empty
+    defer a.free(b)
+    var i = 0
+    while (i < n) {
+        a.push(&b, i * i)
+        i = i + 1
+    }
+    var s = 0
+    for (b) |x| {
+        s = s + x
+    }
+    return s
+}
+
+const FIB30 = comptime fib(30)
+const SUM = comptime sum_of_squares(@comptimeAllocator(), 100)
+
+fn main(io: Io) void {
+    io.print(FIB30)
+    const sq = comptime square(3)
+    io.print(sq.side + 1, " ", sq.area)
+    io.print(SUM)
+}
+```
+
+```egg
+// error: E160
+uses io
+
+fn parse(s: str) !i64 {
+    if (@len(s) == 0) {
+        return error.Empty
+    }
+    return @len(s)
+}
+
+const N = comptime parse("")
+
+fn main(io: Io) void {
+    io.print(N)
+}
+```
+
+`examples/comptime.egg` is the tested version of this, with floats,
+optionals and unions.
+
 ## 15. Builtins
 
 Builtins start with `@`; any other name is E112.
@@ -1874,6 +1969,7 @@ Builtins start with `@`; any other name is E112.
 | `@hasField(T, "f")` | whether the type T has the field f (a union's member, an enum's value); only in an `if` condition, as `@hasDecl` (section 14) |
 | `@errorName(e)` | the name of the error `e: anyerror`, without `error.`, as a `str` (section 13) |
 | `@compileError("msg")` | E146 with that message wherever it is checked: everywhere except in a comptime `if` branch that is not chosen (section 14); msg must be a string literal |
+| `@comptimeAllocator()` | the Allocator of comptime code: only inside a `comptime` expression (E158; section 14) |
 | `@splat(v)` | an array with every element `v`; the array type comes from context (E115) |
 | `@replace(&p, v)` | puts v in the place p and returns what was there (section 21) |
 | `@take(&p)` | `@replace(&p, Buf(T).empty)` for a buffer place p (section 21) |

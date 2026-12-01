@@ -1,0 +1,10 @@
+// error: E160 @6
+// comptime code may not read the clock: each build would differ.
+uses io
+
+const time = @import("std/time")
+const T = comptime time.now()
+
+fn main(io: Io) void {
+    io.print(T)
+}
