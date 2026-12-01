@@ -4091,7 +4091,8 @@ module Egg
                 when :push then "    s->f_#{f}[s->len] = v.f_#{f};\n"
                 when :get then "    v.f_#{f} = s.f_#{f}[i];\n"
                 when :set then "    s->f_#{f}[i] = v.f_#{f};\n"
-                else "    s->f_#{f}[i] = s->f_#{f}[s->len];\n"
+                when :move_last then "    s->f_#{f}[i] = s->f_#{f}[s->len];\n"
+                else raise "codegen: unknown MultiArrayList column line #{kind}"
                 end
         i += 1
       end
