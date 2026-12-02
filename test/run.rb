@@ -5,7 +5,8 @@
 #                      "// fails: Name" means main must return error.Name.
 # test/errors/*.egg -- must fail to compile; "// error: CODE @LINE" lines
 #                      list the diagnostics that must appear
-#                      ("CODE @lib/m.egg:LINE" for one in an imported file).
+#                      ("CODE @lib/m.egg:LINE" for one in an imported file;
+#                      "CODE @LINE \"text\"": its message must contain text).
 #                      Imported files live in subdirectories, which are
 #                      not run themselves.
 #                      Each example is also built in debug mode (-g, with
@@ -181,16 +182,22 @@ end
 # Compile and require the listed diagnostics. "CODE @LINE" checks the line
 # too; a bare "CODE" checks only the code.
 def check_errors(name, src, path = nil)
+  bad = nil
   want = comment_values(src, "error").map do |v|
+    text = v[/ "(.*)"\z/, 1]
+    v = v.sub(/ ".*"\z/, "") unless text.nil?
+    # A quote left over is a typo, which would check no text at all.
+    bad ||= v if v.include?('"')
     code, at = v.split(" @")
     file, line = at.nil? ? [nil, nil] : (at.include?(":") ? at.split(":") : [nil, at])
-    [code, file, line&.to_i]
+    [code, file, line&.to_i, text]
   end
+  return report(false, name, "malformed // error: #{bad} (text goes last, in quotes: CODE @LINE \"text\")") unless bad.nil?
   result = Egg.compile_to_c(src, path)
-  missing = want.reject do |code, file, line|
+  missing = want.reject do |code, file, line, text|
     result.diagnostics.any? do |d|
       same_file = file.nil? ? d.file.nil? : !d.file.nil? && d.file.end_with?(file)
-      d.code == code && (line.nil? || (d.line == line && same_file))
+      d.code == code && (line.nil? || (d.line == line && same_file)) && (text.nil? || d.message.include?(text))
     end
   end
   detail = "expected #{want.inspect}\ngot      #{result.diagnostics.map { |d| d.to_text(name) }.join("\n         ")}"
