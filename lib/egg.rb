@@ -75,8 +75,10 @@ module Egg
   # that path, cannot open.
   def self.temp_dir
     if Gem.win_platform?
-      t = ENV["TEMP"] || ENV["TMP"]
-      return t unless t.nil? || t.empty? || t.start_with?("/")
+      %w[TEMP TMP].each do |name|
+        t = ENV[name]
+        return t unless t.nil? || t.empty? || t.start_with?("/")
+      end
     end
     Dir.tmpdir
   end
