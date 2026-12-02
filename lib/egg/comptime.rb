@@ -109,7 +109,7 @@ module Egg
     # Compiles and runs the C program c: its output, or why it gave none.
     def run(c, links)
       cc = ENV["CC"] || "cc"
-      Dir.mktmpdir("egg-comptime") do |dir|
+      Dir.mktmpdir("egg-comptime", Egg.temp_dir) do |dir|
         src = File.join(dir, "comptime.c")
         exe = File.join(dir, Gem.win_platform? ? "comptime.exe" : "comptime")
         File.write(src, c)
