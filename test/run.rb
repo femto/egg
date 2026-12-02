@@ -182,13 +182,17 @@ end
 # Compile and require the listed diagnostics. "CODE @LINE" checks the line
 # too; a bare "CODE" checks only the code.
 def check_errors(name, src, path = nil)
+  bad = nil
   want = comment_values(src, "error").map do |v|
     text = v[/ "(.*)"\z/, 1]
     v = v.sub(/ ".*"\z/, "") unless text.nil?
+    # A quote left over is a typo, which would check no text at all.
+    bad ||= v if v.include?('"')
     code, at = v.split(" @")
     file, line = at.nil? ? [nil, nil] : (at.include?(":") ? at.split(":") : [nil, at])
     [code, file, line&.to_i, text]
   end
+  return report(false, name, "malformed // error: #{bad} (text goes last, in quotes: CODE @LINE \"text\")") unless bad.nil?
   result = Egg.compile_to_c(src, path)
   missing = want.reject do |code, file, line, text|
     result.diagnostics.any? do |d|
