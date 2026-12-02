@@ -4848,17 +4848,17 @@ module Egg
         @defers[i].reverse_each do |d|
           next if d.err && error == false
           mark(d.line)
-          code, pre = capture { stmt_expr(d.expr) }
+          code, pre = capture { expr(d.expr) }
           if d.err && error != true
             line("if (#{error}) {")
             @indent += 1
             emit_raw(pre.gsub(/^/, "    "))
-            line("#{code};") unless code.empty?
+            line("#{code};") unless code.empty? || d.expr.ty == "noreturn"
             @indent -= 1
             line("}")
           else
             emit_raw(pre)
-            line("#{code};") unless code.empty?
+            line("#{code};") unless code.empty? || d.expr.ty == "noreturn"
           end
           emitted = true
         end
@@ -5067,7 +5067,7 @@ module Egg
       in ExprStmt[expr: e] if e.ty == "noreturn"
         # The path ends here; C, which cannot see that through every call,
         # is told so (a non-void function then needs no return after it).
-        line("#{stmt_expr(e)};")
+        expr(e)
         line("abort();")
       in ExprStmt[expr: e]
         code = expr(e)
@@ -5380,8 +5380,11 @@ module Egg
 
     # Evaluate code once into a temporary of type t; returns its name.
     def hoist(code, t)
-      # Nothing to keep: the call ends the program.
-      return code if t == "noreturn"
+      if t == "noreturn"
+        # Nothing to keep: run the call now, so nothing after it runs first.
+        line("#{code};") unless code == "0"
+        return "0"
+      end
       name = tmp
       line("#{c_type(t)} #{name} = #{code};")
       name
@@ -5390,10 +5393,9 @@ module Egg
     # Wrap a value for a !T slot: T -> { value, 0 }, error.X -> { .err = X }.
     def coerce(code, from, to)
       return code if to.nil? || from == to
-      # A noreturn expression where a value is wanted: it never gives one,
-      # so any value of the type will do for C; it replaces the 0 expr put
-      # after the call, which C would warn has no effect.
-      return code.sub(/, 0\)\z/, ", (#{c_type(to)}){ 0 })") if from == "noreturn" && to != "void"
+      # A noreturn expression where a value is wanted: its call has already
+      # run, and any value of the type will do for C.
+      return "((#{c_type(to)}){ 0 })" if from == "noreturn" && to != "void"
       return text_as(code, from, to) if %w[str []u8].include?(to) && text_type?(from)
       return "((#{c_type(to)}){ .value = #{coerce(code, from, @types[to].inner)}, .has = true })" if to.start_with?("?")
       return code unless to.start_with?("!")
@@ -5420,20 +5422,7 @@ module Egg
       end
     end
 
-    # A noreturn expression is C's void: as a value, the call then 0, which
-    # fits a condition, an index or an operand, and coerce makes any type.
     def expr(e)
-      code = expr_of(e)
-      e.ty == "noreturn" ? "(#{code}, 0)" : code
-    end
-
-    # As a statement, a noreturn expression is the bare call: C warns that
-    # a comma's 0 has no effect there.
-    def stmt_expr(e)
-      e.ty == "noreturn" ? expr_of(e) : expr(e)
-    end
-
-    def expr_of(e)
       case e
       in IntLit[value:]
         int_lit(value, e.ty)
@@ -5570,6 +5559,14 @@ module Egg
         a, pre_a = capture { coerce(expr(then_expr), then_expr.ty, e.ty) }
         b, pre_b = capture { coerce(expr(else_expr), else_expr.ty, e.ty) }
         test = cond(c)
+        if e.ty == "noreturn"
+          line("if (#{test}) {")
+          emit_raw(pre_a.gsub(/^(?=.)/, "    "))
+          line("} else {")
+          emit_raw(pre_b.gsub(/^(?=.)/, "    "))
+          line("}")
+          return "0"
+        end
         return "(#{test} ? #{a} : #{b})" if pre_a.empty? && pre_b.empty?
         # A branch needs temporaries: compute only the one that is taken.
         out = tmp
@@ -5780,7 +5777,7 @@ module Egg
                  end
       end
       text = "#{c_name}(#{codes.join(', ')})"
-      return text if ret == "void" || ret == "noreturn"
+      return text if ret == "void"
       hoist(text, ret)
     end
 
@@ -6165,7 +6162,7 @@ module Egg
         v = hoist(coerce(expr(arg), arg.ty, "[]u8"), "[]u8")
         return -> { "(const uint8_t *)#{v}.ptr, #{v}.len" }
       end
-      v = hoist(expr(arg), k)
+      v = hoist(coerce(expr(arg), arg.ty, k), k)
       lambda do
         b = tmp
         helper("egg_kbuf")
@@ -6258,7 +6255,7 @@ module Egg
         line("(void)#{expr(args[0])};") if put
         rest = put ? args[1..] : args
         k = cmap_key(t, rest[0])
-        expected = hoist(expr(rest[1]), ve)
+        expected = hoist(coerce(expr(rest[1]), rest[1].ty, ve), ve)
         v = put ? cmap_put_value(t, rest[2]) : nil
         old = tmp
         line("#{c_type(ve)} #{old};")
@@ -6491,9 +6488,9 @@ module Egg
                r = tmp
                line("#{c_type(ret)} #{r} = { .err = 0 };")
                call = if m == "Poller.add"
-                        "#{helper('egg_poll_add')}(#{pl}.p, #{codes[0]}.c, 0, 0, (int)#{codes[1]}, &#{r}.value)"
+                        "#{helper('egg_poll_add')}(#{pl}.p, #{coerce(codes[0], args[0].ty, 'TcpConn')}.c, 0, 0, (int)#{codes[1]}, &#{r}.value)"
                       else
-                        "#{helper('egg_poll_add')}(#{pl}.p, NULL, #{codes[0]}.s, 1, 0, &#{r}.value)"
+                        "#{helper('egg_poll_add')}(#{pl}.p, NULL, #{coerce(codes[0], args[0].ty, 'TcpListener')}.s, 1, 0, &#{r}.value)"
                       end
                line("#{r}.err = #{net_error(call)};")
                r
@@ -6591,7 +6588,7 @@ module Egg
                c = hoist(recv, obj.ty)
                r = tmp
                line("#{c_type(ret)} #{r} = { .err = 0 };")
-               line("#{r}.err = #{net_error("#{helper('egg_udp_send')}(#{c}.s, #{codes[0]}, #{coerce(codes[1], args[1].ty, 'str')})")};")
+               line("#{r}.err = #{net_error("#{helper('egg_udp_send')}(#{c}.s, #{coerce(codes[0], args[0].ty, 'Addr')}, #{coerce(codes[1], args[1].ty, 'str')})")};")
                r
              when "Addr.port"
                "#{helper('egg_addr_port')}(#{hoist(recv, obj.ty)})"
@@ -6839,7 +6836,7 @@ module Egg
              else raise "codegen: unknown capability method #{m}"
              end
       text = "((void)#{recv}, #{text})"
-      return text if ret == "void" || ret == "noreturn"
+      return text if ret == "void"
       hoist(text, ret)
     end
 
@@ -6889,7 +6886,7 @@ module Egg
         @need_str = true
         "((egg_str){ #{c_string(name)}, #{name.bytesize} })"
       when "forget" then "((void)#{expr(a)})"
-      when "panic" then "#{helper('egg_panic_str')}(#{coerce(a.is_a?(SliceExpr) ? slice_expr(a) : expr(a), a.ty, 'str')})"
+      when "panic" then hoist("#{helper('egg_panic_str')}(#{coerce(a.is_a?(SliceExpr) ? slice_expr(a) : expr(a), a.ty, 'str')})", "noreturn")
       when "hashSeed"
         helper("egg_hash_seed")
         hoist("egg_hash_seed()", "i64")

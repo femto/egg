@@ -8,6 +8,14 @@ uses io, alloc
 
 const P = struct { x: i64, y: i64 }
 
+fn fail(reason: str) noreturn {
+    @panic(reason)
+}
+
+fn apply(f: fn(i64) i64) i64 {
+    return f(1)
+}
+
 fn pick(c: bool) P {
     return if (c) P{ .x = 1, .y = 2 } else @panic("no P")
 }
@@ -17,10 +25,18 @@ fn main(io: Io, a: Allocator) void {
     a.push(&b, 3)
     const xs = [2]i64{ 1, 2 }
     io.print(pick(true).y, " ", xs[if (@len(b) > 0) 1 else @panic("empty")])
+    if (false and @panic("short and")) {
+        io.print("never")
+    }
+    if (!(true or fail("short or"))) {
+        io.print("never")
+    }
     if (@len(b) > 9) {
         if (@panic("cond")) {
             io.print("never")
         }
+        _ = apply(@panic("no fn"))
+        (if (@len(b) > 8) @panic(a.concat("a", "b")) else fail("c"))
     }
     a.free(b)
     deferred(io, a)
