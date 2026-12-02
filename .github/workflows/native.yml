@@ -37,7 +37,7 @@ permissions:
 env:
   # The Spinel that builds the release; bump it on purpose.
   SPINEL_REPO: matz/spinel
-  SPINEL_SHA: 96eed567f6146525cd1769cdb09b69a09303fcce
+  SPINEL_SHA: 13ec4862e649cb93f58a39ba544812982b5f367f
 
 jobs:
   unix:
