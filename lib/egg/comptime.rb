@@ -143,7 +143,10 @@ module Egg
         out = File.read(out_path)
         errs = File.read(err_path)
         unless status.success?
-          panic = errs[/egg panic: (.*)/, 1]
+          # To the end of its line, without a \r: on Windows the program
+          # writes \r\n, which a native eggc reads as it is (Ruby on
+          # Windows drops the \r).
+          panic = errs[/egg panic: ([^\r\n]*)/, 1]
           return [out, panic.nil? ? "comptime code failed (#{status})" : "comptime code panicked: #{panic}"]
         end
         [out, nil]
