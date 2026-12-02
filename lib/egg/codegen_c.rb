@@ -4848,7 +4848,7 @@ module Egg
         @defers[i].reverse_each do |d|
           next if d.err && error == false
           mark(d.line)
-          code, pre = capture { expr(d.expr) }
+          code, pre = capture { stmt_expr(d.expr) }
           if d.err && error != true
             line("if (#{error}) {")
             @indent += 1
@@ -5067,7 +5067,7 @@ module Egg
       in ExprStmt[expr: e] if e.ty == "noreturn"
         # The path ends here; C, which cannot see that through every call,
         # is told so (a non-void function then needs no return after it).
-        line("(void)#{expr(e)};")
+        line("#{stmt_expr(e)};")
         line("abort();")
       in ExprStmt[expr: e]
         code = expr(e)
@@ -5380,6 +5380,8 @@ module Egg
 
     # Evaluate code once into a temporary of type t; returns its name.
     def hoist(code, t)
+      # Nothing to keep: the call ends the program.
+      return code if t == "noreturn"
       name = tmp
       line("#{c_type(t)} #{name} = #{code};")
       name
@@ -5389,8 +5391,9 @@ module Egg
     def coerce(code, from, to)
       return code if to.nil? || from == to
       # A noreturn expression where a value is wanted: it never gives one,
-      # so any value of the type will do for C.
-      return "(#{code}, (#{c_type(to)}){ 0 })" if from == "noreturn" && to != "void"
+      # so any value of the type will do for C; it replaces the 0 expr put
+      # after the call, which C would warn has no effect.
+      return code.sub(/, 0\)\z/, ", (#{c_type(to)}){ 0 })") if from == "noreturn" && to != "void"
       return text_as(code, from, to) if %w[str []u8].include?(to) && text_type?(from)
       return "((#{c_type(to)}){ .value = #{coerce(code, from, @types[to].inner)}, .has = true })" if to.start_with?("?")
       return code unless to.start_with?("!")
@@ -5422,6 +5425,12 @@ module Egg
     def expr(e)
       code = expr_of(e)
       e.ty == "noreturn" ? "(#{code}, 0)" : code
+    end
+
+    # As a statement, a noreturn expression is the bare call: C warns that
+    # a comma's 0 has no effect there.
+    def stmt_expr(e)
+      e.ty == "noreturn" ? expr_of(e) : expr(e)
     end
 
     def expr_of(e)
