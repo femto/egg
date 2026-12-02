@@ -91,7 +91,7 @@ module Egg
     # literal rounds to zero), for checking literals.
     F32_MAX = 3.4028234663852886e38
     F32_TINY = 7.006492321624085e-46
-    PRIMS = (INT_TYPES + FLOAT_TYPES + %w[bool str void Io Allocator Fs Net Args Reader Writer DirReader TcpConn TcpListener UdpSocket Poller Waker Addr Threads Thread Atomic]).freeze
+    PRIMS = (INT_TYPES + FLOAT_TYPES + %w[bool str void noreturn Io Allocator Fs Net Args Reader Writer DirReader TcpConn TcpListener UdpSocket Poller Waker Addr Threads Thread Atomic]).freeze
     CAP_TYPES = { "Io" => "io", "Allocator" => "alloc", "Fs" => "fs", "Net" => "net", "Threads" => "thread", "Args" => "args" }.freeze
     CAPABILITIES = %w[alloc args fs io net thread].freeze
     # Open files and sockets: owned values, made by an Fs or a Net and only
@@ -171,7 +171,7 @@ module Egg
     SHIFT_OPS = %w[<< >>].freeze
     # Builtins and how many arguments each takes.
     BUILTIN_ARITY = { "len" => 1, "sizeOf" => 1, "typeName" => 1, "splat" => 1, "as" => 2,
-                      "replace" => 2, "take" => 1, "swap" => 3, "forget" => 1, "errorName" => 1, "compileError" => 1,
+                      "replace" => 2, "take" => 1, "swap" => 3, "forget" => 1, "errorName" => 1, "compileError" => 1, "panic" => 1,
                       "ptrAdd" => 2, "ptrCast" => 2, "intFromPtr" => 1, "ptrFromInt" => 2, "strPtr" => 1,
                       "bufPtr" => 1, "sliceFromPtr" => 2, "parseF64" => 1, "secureZero" => 1,
                       "mulWide" => 2, "hashSeed" => 0, "hash" => 2, "eql" => 2, "keyBytes" => 2, "checkKey" => 1,
@@ -811,8 +811,8 @@ module Egg
         f.params.each do |p|
           next if p.mode == "comptime"
           t = resolve_type(p.type, p.line, p.col)
-          if t == "void" || t == "type"
-            err("E108", t == "void" ? "a value cannot have type void" : "only a comptime parameter can have type 'type'", p.line, p.col)
+          if t == "void" || t == "noreturn" || t == "type"
+            err("E108", t == "type" ? "only a comptime parameter can have type 'type'" : "a value cannot have type #{t}", p.line, p.col)
             t = "error"
           elsif owned_err?(t)
             err("E133", "a parameter cannot be a #{t}; unwrap it with #{unwrap_how(t)} and pass the #{@types[t].inner}", p.line, p.col)
@@ -1045,7 +1045,7 @@ module Egg
           next
         end
         t = resolve_type(f.type, f.line, f.col)
-        if t == "void" || t == "type"
+        if t == "void" || t == "noreturn" || t == "type"
           err("E108", "a field cannot have type #{t}", f.line, f.col)
           t = "error"
         elsif ext && !c_type?(t)
@@ -1183,7 +1183,7 @@ module Egg
         params = t.params.map { |p| resolve_type(p, line, col) }
         ret = resolve_type(t.ret, line, col)
         return "error" if params.include?("error") || ret == "error"
-        bad = params.find { |p| p == "void" || p == "type" }
+        bad = params.find { |p| p == "void" || p == "noreturn" || p == "type" }
         return value_type_error(bad, "a function parameter", line, col) unless bad.nil?
         if ret == "type"
           err("E108", "a function type cannot return #{ret}", line, col)
@@ -1592,7 +1592,7 @@ module Egg
     end
 
     def storable?(t)
-      !(t == "void" || t == "type" || !slice_in(t).nil?)
+      !(t == "void" || t == "noreturn" || t == "type" || !slice_in(t).nil?)
     end
 
     # Buf(T): an owned buffer of T. Its elements may be owned too.
@@ -1970,7 +1970,9 @@ module Egg
         check_block(f.body)
         sig.unused = @scopes[0].select { |_, info| info.param && !info.used && info.type != "type" }.keys
         ret = sig.ret
-        if ret != "void" && ret != "!void" && ret != "error" && !block_returns?(f.body)
+        if ret == "noreturn" && !block_returns?(f.body)
+          err("E107", "function '#{f.name}' is noreturn but can reach its end; end every path with @panic or a call of a noreturn function", f.line, f.col)
+        elsif ret != "void" && ret != "!void" && ret != "error" && ret != "noreturn" && !block_returns?(f.body)
           err("E107", "function '#{f.name}' can reach its end without returning #{ret}", f.line, f.col)
         end
         @scopes = []
@@ -2136,8 +2138,8 @@ module Egg
         vt = slice_expr?(value) ? check_slice_arg(value, declared) : check_expr(value, declared)
         ty = declared.nil? ? vt : declared
         expect_type(declared, vt, value) unless declared.nil?
-        if ty == "void"
-          err("E103", "cannot store a void value in '#{name}'", line, col)
+        if ty == "void" || ty == "noreturn"
+          err("E103", "cannot store a #{ty} value in '#{name}'", line, col)
           ty = "error"
         elsif ty == "type"
           err("E125", "'#{name}' would hold a type; types exist only at compile time", line, col)
@@ -2240,7 +2242,10 @@ module Egg
         err("E126", "'continue' outside a loop", line, col) if @loop_depth.zero?
       in Return[value:, line:, col:]
         ret = cur_ret
-        if value.nil?
+        if ret == "noreturn"
+          check_expr(value) unless value.nil?
+          err("E103", "#{cur_fn_name} is noreturn: it cannot return; end the path with @panic or a call of a noreturn function", line, col)
+        elsif value.nil?
           if ret != "void" && ret != "!void" && ret != "error"
             err("E103", "#{cur_fn_name} must return #{ret}", line, col)
           end
@@ -2278,8 +2283,8 @@ module Egg
         if t.start_with?("!")
           hint = @types[t].inner == "void" ? "try f()" : "_ = try f()"
           err("E113", "the error in this #{t} is ignored; handle it with 'try' or 'catch' (#{hint})", line, col)
-        elsif t == "void"
-          err("E113", "'_ =' drops a value, but this is void; call it on its own", line, col)
+        elsif t == "void" || t == "noreturn"
+          err("E113", "'_ =' drops a value, but this is #{t}; call it on its own", line, col)
         elsif t == "type"
           err("E113", "'_ =' drops a value, but a type has none", line, col)
         elsif t != "error" && (owned?(t) || owned?(inner))
@@ -2291,6 +2296,8 @@ module Egg
           err("E113", "the error in this #{t} is ignored; handle it with 'try' or 'catch'", line, col)
         elsif t == "type"
           err("E113", "a type is not a value; this statement does nothing", line, col)
+        elsif t == "noreturn"
+          nil
         elsif t != "void" && t != "error" && (owned?(t) || owned?(@types[t]&.kind == :opt ? @types[t].inner : t))
           err("E113", "value of type #{t} is ignored, and it would never be freed; end it with a.free (or its own sink method)", line, col)
         elsif t != "void" && t != "error"
@@ -4950,6 +4957,7 @@ module Egg
       case stmt
       in Return | Break | Continue then true
       in ExprStmt[expr: Builtin[name: "compileError"]] then true
+      in ExprStmt[expr:] if expr.ty == "noreturn" then true
       in If[cond: BoolLit[value: true], then_body:, else_body: nil] then block_leaves?(then_body)
       in Switch[arms:] then arms.all? { |a| block_leaves?(a.body) }
       in Select[arms:] then arms.all? { |a| block_leaves?(a.body) }
@@ -5377,6 +5385,15 @@ module Egg
           err("E103", "@#{name} needs the name as a string literal", args[1].line, args[1].col)
         end
         "bool"
+      when "panic"
+        # @panic(msg): ends the program as a runtime panic does. Its type,
+        # noreturn, fits anywhere and ends the path it is on.
+        t = slice_expr?(a) ? check_slice_arg(a, nil) : check_expr(a)
+        unless t == "error" || text?(t) || str_like?(t)
+          err("E103", "@panic takes its message as text (a str, []u8 or Buf(u8)), found #{t}", a.line, a.col)
+        end
+        check_borrowed(a, t) unless t == "error"
+        "noreturn"
       when "compileError"
         # Reached only in a branch that is checked: a comptime if keeps
         # just the branch its types choose.
@@ -5586,6 +5603,8 @@ module Egg
     # and an error.X literal fits any !T.
     def fits?(want, got)
       return true if got == "error" || want == "error" || want.nil? || want == got
+      # An expression that never produces a value fits wherever one is wanted.
+      return true if got == "noreturn"
       # Text is lent to a []u8 parameter: a str's bytes, or a Buf(u8)'s.
       return true if want == "[]u8" && (got == "str" || bytes_buf?(got))
       if want.start_with?("!")
@@ -5642,6 +5661,7 @@ module Egg
       case stmt
       in Return then true
       in ExprStmt[expr: Builtin[name: "compileError"]] then true
+      in ExprStmt[expr:] if expr.ty == "noreturn" then true
       in If[cond: BoolLit[value: true], then_body:, else_body: nil] then block_returns?(then_body)
       in Switch[arms:] then arms.all? { |a| block_returns?(a.body) }
       in Select[arms:] then arms.all? { |a| block_returns?(a.body) }

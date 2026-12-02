@@ -20,7 +20,7 @@ program imports:
 | E104 | checker | wrong number of arguments | match the function's parameter list |
 | E105 | checker | assigning to, or passing as inout, a `const`, a by-value parameter, or an element of a read-only slice or str; reassigning an `inout` slice parameter itself; lending a mutable slice (`&x[lo..hi]`) of a `const`, a plain parameter, a read-only slice or a str | declare it with `var`, or make the parameter `inout` (`inout xs: []T` for a slice, passed as `&x[lo..hi]`); str elements are always read-only, so copy them into a `var` array |
 | E106 | checker | duplicate definition (function, type, import, field, member, method) or shadowing; a type named like a built-in one (`Buf`, `i64`, ...) | rename one of them |
-| E107 | checker | non-void function can reach its end without returning | add a `return` on every path |
+| E107 | checker | non-void function can reach its end without returning; a `noreturn` function can reach its end | add a `return` on every path; end every path of a `noreturn` function with `@panic` or a call of a `noreturn` function |
 | E108 | checker | unknown type, `void` or `type` where a value type is needed, `[_]T` outside a literal; `?T` of a `!U`; a distinct type made from anything but a number type, bool or str | use a value type; write `!?T` for a result that may be null |
 | E109 | checker | missing or invalid `main` (returns something else, or takes a parameter that is not a capability value, or one twice) | `fn main(io: Io) void`, `fn main() i64` or `fn main(io: Io, a: Allocator) !void` |
 | E110 | checker | local variable is never used | remove it |

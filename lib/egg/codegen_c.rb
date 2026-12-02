@@ -134,7 +134,7 @@ module Egg
     # Runtime helpers, emitted only when the program uses them
     # (pay only for what you use; also keeps -Wunused-function quiet).
     # Order matters: egg_panic must come first.
-    HELPER_ORDER = %w[egg_panic egg_stdin_prepare egg_args_state egg_args_len egg_args_get egg_clock_now egg_clock_monotonic egg_random_fill egg_secure_zero egg_mul_wide egg_add egg_sub egg_mul egg_div egg_mod egg_neg egg_index egg_slice_check egg_soa_col
+    HELPER_ORDER = %w[egg_panic egg_panic_str egg_stdin_prepare egg_args_state egg_args_len egg_args_get egg_clock_now egg_clock_monotonic egg_random_fill egg_secure_zero egg_mul_wide egg_add egg_sub egg_mul egg_div egg_mod egg_neg egg_index egg_slice_check egg_soa_col
                       egg_str_eq egg_str_cmp egg_print_i64 egg_print_bool egg_print_str egg_print_cstr
                       egg_null_deref egg_print_u64 egg_alloc egg_len_add egg_concat
                       egg_fmt_float egg_print_float egg_cstr egg_kbuf egg_buf_resize egg_args_env
@@ -158,6 +158,14 @@ module Egg
             /* abort() need not flush stdio: keep what the program printed. */
             fflush(stdout);
             fprintf(stderr, "egg panic: %s\\n", msg);
+            abort();
+        }
+      C
+      # @panic(msg): the message is text, not 0-terminated.
+      "egg_panic_str" => <<~C,
+        static void egg_panic_str(egg_str msg) {
+            fflush(stdout);
+            fprintf(stderr, "egg panic: %.*s\\n", (int)msg.len, (const char *)msg.ptr);
             abort();
         }
       C
@@ -4373,7 +4381,7 @@ module Egg
     def helper(name)
       @used[name] = true
       @used["egg_panic"] = true unless name.start_with?("egg_print") || NO_PANIC.include?(name)
-      @need_str = true if %w[egg_str_eq egg_str_cmp egg_print_str egg_concat egg_cstr egg_fs_path egg_fs_read egg_fs_write egg_fs_handle egg_fs_remove egg_fs_rename egg_fs_mkdir egg_fs_stat egg_fs_real egg_dir egg_tcp_write egg_udp_send egg_poll_write egg_args_get egg_args_env].include?(name)
+      @need_str = true if %w[egg_panic_str egg_str_eq egg_str_cmp egg_print_str egg_concat egg_cstr egg_fs_path egg_fs_read egg_fs_write egg_fs_handle egg_fs_remove egg_fs_rename egg_fs_mkdir egg_fs_stat egg_fs_real egg_dir egg_tcp_write egg_udp_send egg_poll_write egg_args_get egg_args_env].include?(name)
       (HELPER_DEPS[name] || []).each { |d| helper(d) }
       name
     end
@@ -4391,7 +4399,7 @@ module Egg
       case t
       when "i64" then "int64_t"
       when "bool" then "bool"
-      when "void" then "void"
+      when "void", "noreturn" then "void"
       when "anyerror" then "int32_t"
       when "str"
         @need_str = true
@@ -5057,6 +5065,9 @@ module Egg
       in ExprStmt[expr: e]
         code = expr(e)
         line("#{code};") unless code.empty?
+        # The path ends here; C, which cannot see that through every call,
+        # is told so (a non-void function then needs no return after it).
+        line("abort();") if e.ty == "noreturn"
       else
         raise "codegen: unhandled statement #{stmt.class}"
       end
@@ -5373,6 +5384,9 @@ module Egg
     # Wrap a value for a !T slot: T -> { value, 0 }, error.X -> { .err = X }.
     def coerce(code, from, to)
       return code if to.nil? || from == to
+      # A noreturn expression where a value is wanted: it never gives one,
+      # so any value of the type will do for C.
+      return "(#{code}, (#{c_type(to)}){ 0 })" if from == "noreturn" && to != "void"
       return text_as(code, from, to) if %w[str []u8].include?(to) && text_type?(from)
       return "((#{c_type(to)}){ .value = #{coerce(code, from, @types[to].inner)}, .has = true })" if to.start_with?("?")
       return code unless to.start_with?("!")
@@ -5746,7 +5760,7 @@ module Egg
                  end
       end
       text = "#{c_name}(#{codes.join(', ')})"
-      return text if ret == "void"
+      return text if ret == "void" || ret == "noreturn"
       hoist(text, ret)
     end
 
@@ -6805,7 +6819,7 @@ module Egg
              else raise "codegen: unknown capability method #{m}"
              end
       text = "((void)#{recv}, #{text})"
-      return text if ret == "void"
+      return text if ret == "void" || ret == "noreturn"
       hoist(text, ret)
     end
 
@@ -6855,6 +6869,7 @@ module Egg
         @need_str = true
         "((egg_str){ #{c_string(name)}, #{name.bytesize} })"
       when "forget" then "((void)#{expr(a)})"
+      when "panic" then "#{helper('egg_panic_str')}(#{coerce(a.is_a?(SliceExpr) ? slice_expr(a) : expr(a), a.ty, 'str')})"
       when "hashSeed"
         helper("egg_hash_seed")
         hoist("egg_hash_seed()", "i64")
