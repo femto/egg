@@ -68,4 +68,18 @@ module Egg
     names << "bcrypt" if Gem.win_platform? && uses_random && !names.include?("bcrypt")
     names
   end
+
+  # The directory for files the C compiler is given. On Windows, TEMP as
+  # Windows names it: a native eggc built by Spinel otherwise gets /tmp,
+  # which its own runtime maps to the temporary directory but cc, given
+  # that path, cannot open.
+  def self.temp_dir
+    if Gem.win_platform?
+      %w[TEMP TMP].each do |name|
+        t = ENV[name]
+        return t unless t.nil? || t.empty? || t.start_with?("/")
+      end
+    end
+    Dir.tmpdir
+  end
 end

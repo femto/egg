@@ -174,7 +174,7 @@ when "build"
   exe = out_path || File.basename(path, ".egg")
   build_exe(result.c_source, "#{exe}.c", exe, debug, release, links)
 when "run"
-  base = File.join(Dir.tmpdir, "eggc-#{Process.pid}")
+  base = File.join(Egg.temp_dir, "eggc-#{Process.pid}")
   build_exe(result.c_source, "#{base}.c", base, debug, release, links)
   ok = system([base, base], *program_args)
   status = $?.exitstatus
