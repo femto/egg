@@ -1138,7 +1138,7 @@ module Egg
       when ErrType
         inner = resolve_type(t.inner, line, col)
         return "error" if inner == "error"
-        if inner.start_with?("!") || inner == "type"
+        if inner.start_with?("!") || inner == "type" || inner == "noreturn"
           err("E108", "!#{inner} is not a valid error union", line, col)
           return "error"
         end
@@ -2274,7 +2274,7 @@ module Egg
         t = check_expr(expr)
         if contains_try?(expr)
           err("E118", "'try' and 'orelse/catch return/break/continue' cannot be used in #{what}: leaving from there would skip the rest", line, col)
-        elsif t != "void" && t != "error"
+        elsif t != "void" && t != "error" && t != "noreturn"
           err("E113", "#{what} runs an action, which must be void; found #{t}", line, col)
         end
       in ExprStmt[expr:, line:, col:, discard: true]
@@ -3068,6 +3068,8 @@ module Egg
         want = expected || t1
         t2 = check_expr(second, want)
         @slice_ok = slice_ok
+        # A branch that never gives a value takes the other's type.
+        want = t2 if expected.nil? && t1 == "noreturn"
         if expected.nil? && !fits?(want, t2)
           found = first.equal?(then_expr) ? "#{t1} and #{t2}" : "#{t2} and #{t1}"
           err("E103", "the branches of an if with a value must have one type, found #{found}; give the result a type (const x: ?i64 = ...) if one fits it", line, col)
@@ -3076,7 +3078,7 @@ module Egg
         expect_type(want, t1, first)
         expect_type(want, t2, second)
         t = want == "error" ? t2 : want
-        unless t == "error" || (storable?(t) && t != "module") || !slice_in(t).nil?
+        unless t == "error" || t == "noreturn" || (storable?(t) && t != "module") || !slice_in(t).nil?
           err("E103", "an if with a value needs values, found #{t}; for actions use an if statement", line, col)
           return "error"
         end
@@ -5392,7 +5394,8 @@ module Egg
         unless t == "error" || text?(t) || str_like?(t)
           err("E103", "@panic takes its message as text (a str, []u8 or Buf(u8)), found #{t}", a.line, a.col)
         end
-        check_borrowed(a, t) unless t == "error"
+        # A temporary message (a.concat(...)) is fine: nothing runs after
+        # it that could free it.
         "noreturn"
       when "compileError"
         # Reached only in a branch that is checked: a comptime if keeps

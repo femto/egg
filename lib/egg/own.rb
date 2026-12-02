@@ -227,9 +227,11 @@ module Egg
         @ran = ran.dup
         f.defers.reverse_each do |d|
           @ran << d
-          run_defer(d, line, col) if !d.err || error
+          run_defer(d, line, col) if (!d.err || error) && !@st.nil?
         end
         @ran = ran
+        # A defer that panics ends the program: nothing is left to free.
+        return if @st.nil?
         f.names.each { |n| check_released(n, line, col, where) }
         i -= 1
       end

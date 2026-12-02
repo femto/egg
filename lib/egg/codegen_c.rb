@@ -165,7 +165,9 @@ module Egg
       "egg_panic_str" => <<~C,
         static void egg_panic_str(egg_str msg) {
             fflush(stdout);
-            fprintf(stderr, "egg panic: %.*s\\n", (int)msg.len, (const char *)msg.ptr);
+            fputs("egg panic: ", stderr);
+            if (msg.len > 0) fwrite(msg.ptr, 1, (size_t)msg.len, stderr);
+            fputc('\\n', stderr);
             abort();
         }
       C
@@ -3762,7 +3764,7 @@ module Egg
                     "egg_udp_send" => %w[egg_net_base egg_net_last],
                     "egg_args_len" => ["egg_args_state"], "egg_args_get" => ["egg_args_state"], "egg_args_env" => ["egg_buf_resize"] }.freeze
     # Helpers that never panic, so need no egg_panic.
-    NO_PANIC = %w[egg_secure_zero egg_mul_wide egg_str_eq egg_str_cmp egg_fmt_float egg_args_state egg_args_len egg_stdin_prepare egg_clock_now egg_clock_monotonic
+    NO_PANIC = %w[egg_panic_str egg_secure_zero egg_mul_wide egg_str_eq egg_str_cmp egg_fmt_float egg_args_state egg_args_len egg_stdin_prepare egg_clock_now egg_clock_monotonic
                   egg_net_base egg_net_last egg_net_close egg_net_prep egg_net_recv egg_sockaddr_port egg_net_port
                   egg_atomic_base egg_atomic_fetch_add egg_atomic_load egg_atomic_swap egg_atomic_cas egg_ref_retain egg_ref_release egg_thread_base egg_thread_join egg_thread_detach egg_chan egg_chan_free egg_chan_sender egg_chan_receiver egg_chan_queue egg_chan_line egg_chan_get egg_chan_line_close
                   egg_chan_tx_close
@@ -5062,12 +5064,14 @@ module Egg
       in ExprStmt[expr: e, discard: true]
         code = expr(e)
         line("(void)(#{code});") unless code.empty?
+      in ExprStmt[expr: e] if e.ty == "noreturn"
+        # The path ends here; C, which cannot see that through every call,
+        # is told so (a non-void function then needs no return after it).
+        line("(void)#{expr(e)};")
+        line("abort();")
       in ExprStmt[expr: e]
         code = expr(e)
         line("#{code};") unless code.empty?
-        # The path ends here; C, which cannot see that through every call,
-        # is told so (a non-void function then needs no return after it).
-        line("abort();") if e.ty == "noreturn"
       else
         raise "codegen: unhandled statement #{stmt.class}"
       end
@@ -5413,7 +5417,14 @@ module Egg
       end
     end
 
+    # A noreturn expression is C's void: as a value, the call then 0, which
+    # fits a condition, an index or an operand, and coerce makes any type.
     def expr(e)
+      code = expr_of(e)
+      e.ty == "noreturn" ? "(#{code}, 0)" : code
+    end
+
+    def expr_of(e)
       case e
       in IntLit[value:]
         int_lit(value, e.ty)

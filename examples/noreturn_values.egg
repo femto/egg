@@ -1,0 +1,32 @@
+// noreturn as a value: an if with a value that panics in one branch (as a
+// struct result and as an index), a condition, and a defer that panics
+// with a temporary message.
+// expect: 2 2
+// expect: in block
+// panic: defer panic
+uses io, alloc
+
+const P = struct { x: i64, y: i64 }
+
+fn pick(c: bool) P {
+    return if (c) P{ .x = 1, .y = 2 } else @panic("no P")
+}
+
+fn main(io: Io, a: Allocator) void {
+    var b: Buf(i64) = .empty
+    a.push(&b, 3)
+    const xs = [2]i64{ 1, 2 }
+    io.print(pick(true).y, " ", xs[if (@len(b) > 0) 1 else @panic("empty")])
+    if (@len(b) > 9) {
+        if (@panic("cond")) {
+            io.print("never")
+        }
+    }
+    a.free(b)
+    deferred(io, a)
+}
+
+fn deferred(io: Io, a: Allocator) void {
+    defer @panic(a.concat("defer ", "panic"))
+    io.print("in block")
+}
