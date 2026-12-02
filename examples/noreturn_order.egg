@@ -1,0 +1,26 @@
+// Evaluation order with noreturn: an earlier @panic or noreturn call
+// aborts before a later argument runs.
+// expect: before
+// panic: first
+uses io
+
+fn fail(io: Io, reason: str) noreturn {
+    consume(io, @panic(reason), late(io))
+    @panic("unreachable")
+}
+
+fn late(io: Io) i64 {
+    io.print("late")
+    return 1
+}
+
+fn consume(io: Io, x: i64, y: i64) void {
+    _ = io
+    _ = x
+    _ = y
+}
+
+fn main(io: Io) void {
+    io.print("before")
+    consume(io, fail(io, "first"), late(io))
+}

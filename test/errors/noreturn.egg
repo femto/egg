@@ -1,0 +1,37 @@
+// noreturn is no value's type; a noreturn function ends every path in
+// noreturn and cannot return; @panic takes text.
+// error: E108 @12
+// error: E108 @25
+// error: E108 @35
+// error: E107 @15
+// error: E103 @22
+// error: E103 @30
+// error: E113 @31
+// error: E103 @32
+const S = struct {
+    x: noreturn
+}
+
+fn falls(x: i64) noreturn {
+    if (x > 0) {
+        @panic("big")
+    }
+}
+
+fn returns() noreturn {
+    return
+}
+
+fn takes(n: noreturn) i64 {
+    return 0
+}
+
+fn main() i64 {
+    const v = @panic("a")
+    _ = @panic("b")
+    @panic(5)
+}
+
+fn bad() !noreturn {
+    @panic("x")
+}

@@ -134,6 +134,7 @@ fn main(io: Io) void {
 | `bool` | `true`, `false` | |
 | `str` | immutable byte strings | section 8 |
 | `void` | none | only as a function result (E108 elsewhere) |
+| `noreturn` | none: an expression of this type never gives a value | `@panic`, and a function result; fits wherever any type is wanted (section 5) |
 | struct `Name` | records of named fields | section 9 |
 | enum `Name` | one of a fixed set of names | section 10 |
 | `union(enum)` `Name` | one member, maybe with a payload | section 10 |
@@ -427,11 +428,61 @@ fn name(p1: T1, inout p2: T2, sink p3: T3, comptime T: type) R { ... }
   - `return` always returns;
   - `if` returns only when it has an `else` and every branch returns;
   - `switch` returns when every arm returns;
+  - a statement whose expression is `noreturn` (below) ends its path;
   - loops never count, even `while (true)`.
 - A function returning `void` or `!void` may run off its end. `return` with
   no value is allowed only there, and a `void` function cannot return a
   value (E103).
+- **`noreturn`** is the type of an expression that never gives a value:
+  `@panic(msg)`, which ends the program as a runtime panic does (it prints
+  `egg panic: msg`), and a call of a function whose result is `noreturn`.
+  It fits wherever any type is wanted, so `x orelse @panic("none")`, `f()
+  catch fail("f")` and a branch of an `if` with a value are fine, and a
+  statement of that type ends its path, as `return` does: no `return` is
+  needed after it, and nothing after it runs. A `noreturn` function must
+  end every path in such a statement (E107) and cannot `return` (E103).
+  `noreturn` is no value's type: not a variable's, a parameter's, a
+  field's or an element's (E103, E108). `@panic`'s message is text, a
+  `str`, `[]u8` or `Buf(u8)` (E103); there is no way to catch a panic.
 - Functions declared inside a struct or union are its methods (section 9).
+
+```egg
+// expect: two 4
+// panic: no kind 9
+uses io
+
+fn fail(reason: str) noreturn {
+    @panic(reason)
+}
+
+fn name(k: i64) str {
+    switch (k) {
+        1 => {
+            return "one"
+        }
+        2 => {
+            return "two"
+        }
+        else => {
+            fail("no kind 9")
+        }
+    }
+}
+
+fn first(xs: []i64) i64 {
+    if (@len(xs) > 0) {
+        return xs[0]
+    }
+    @panic("empty")
+}
+
+fn main(io: Io) void {
+    const xs = [3]i64{ 4, 5, 6 }
+    const n = if (xs[1] == 5) first(xs[0..]) else fail("no 5")
+    io.print(name(2), " ", n)
+    io.print(name(9))
+}
+```
 
 ```egg
 // error: E107
@@ -459,7 +510,7 @@ fn main(io: Io) void {
 | `switch (x) { ... }` | section 10 |
 | `return` / `return e` | section 5 |
 | `defer e`, `errdefer e` | run `e` when the block is left; section 21 |
-| expression | must have type `void` (E113); a result or an error may not be dropped silently |
+| expression | must have type `void` (E113), or `noreturn`, which ends the path (section 5); a result or an error may not be dropped silently |
 | `_ = e` | evaluates `e` and drops its value: not `void`, not an error union (`_ = try f()`), and nothing owned, which would never be freed (E113) |
 
 Loop variables are constants; name one `_` to ignore it. Rule E113 is why
@@ -2035,6 +2086,7 @@ Builtins start with `@`; any other name is E112.
 | `@hasDecl(T, "m")` | whether the type T declares the method m; only in an `if` condition, which it decides at compile time (section 14) |
 | `@hasField(T, "f")` | whether the type T has the field f (a union's member, an enum's value); only in an `if` condition, as `@hasDecl` (section 14) |
 | `@errorName(e)` | the name of the error `e: anyerror`, without `error.`, as a `str` (section 13) |
+| `@panic(msg)` | ends the program: prints `egg panic: msg` (msg is text) and aborts, as a runtime panic does; its type is `noreturn` (section 5) |
 | `@compileError("msg")` | E146 with that message wherever it is checked: everywhere except in a comptime `if` branch that is not chosen (section 14); msg must be a string literal |
 | `@comptimeAllocator()` | the Allocator of comptime code: only inside a `comptime` expression (E158; section 14) |
 | `@splat(v)` | an array with every element `v`; the array type comes from context (E115) |

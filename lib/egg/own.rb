@@ -227,9 +227,11 @@ module Egg
         @ran = ran.dup
         f.defers.reverse_each do |d|
           @ran << d
-          run_defer(d, line, col) if !d.err || error
+          run_defer(d, line, col) if (!d.err || error) && !@st.nil?
         end
         @ran = ran
+        # A defer that panics ends the program: nothing is left to free.
+        return if @st.nil?
         f.names.each { |n| check_released(n, line, col, where) }
         i -= 1
       end
@@ -435,6 +437,7 @@ module Egg
         return true if reads?(stop.nil? ? later.stmts : later.stmts[..stop], name)
         case stop.nil? ? later.stmt : later.stmts[stop]
         in Return then return false
+        in ExprStmt[expr:] if expr.ty == "noreturn" then return false
         in Break
           i -= 1 until i < 0 || @rest[i].loop
           i -= 1
@@ -449,6 +452,7 @@ module Egg
     def jump?(stmt)
       case stmt
       in Return | Break | Continue then true
+      in ExprStmt[expr:] if expr.ty == "noreturn" then true
       else false
       end
     end
@@ -969,6 +973,18 @@ module Egg
     # borrow: e is only looked at (b[i], @len(b), for (b)), not moved.
     def walk(e, borrow = false)
       return if @st.nil?
+      if TypeChecker::TYPED_NODES.include?(e.class) && e.ty == "noreturn" && !@dying
+        # Its operands run, then the program ends: nothing is owned after it,
+        # and nothing need be freed on the way.
+        @dying = true
+        begin
+          walk(e, borrow)
+        ensure
+          @dying = false
+        end
+        @st = nil
+        return
+      end
       if e.is_a?(Var) || e.is_a?(Field)
         check_read(e) unless @read_whole.equal?(e) || (@column_of || []).any? { |r| r.equal?(e) }
         @read_whole = e.obj if e.is_a?(Field) # v.f does not read all of v

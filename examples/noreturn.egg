@@ -1,0 +1,60 @@
+// noreturn: a noreturn function, @panic ending a switch arm and a
+// function, in an orelse and a branch of an if with a value, with a
+// Buf(u8) message on a path that owns a buffer it never frees.
+// expect: two 4
+// expect: 1 10
+// panic: no 9
+uses io, alloc
+
+fn fail(reason: str) noreturn {
+    @panic(reason)
+}
+
+fn kind_name(k: i64) str {
+    switch (k) {
+        1 => {
+            return "one"
+        }
+        2 => {
+            return "two"
+        }
+        else => {
+            fail("Unhandled kind")
+        }
+    }
+}
+
+fn first(xs: []i64) i64 {
+    if (@len(xs) > 0) {
+        return xs[0]
+    }
+    @panic("empty")
+}
+
+fn find(xs: []i64, x: i64) ?i64 {
+    for (xs) |y, i| {
+        if (y == x) {
+            return i
+        }
+    }
+    return null
+}
+
+fn main(io: Io, a: Allocator) void {
+    const xs = [3]i64{ 4, 5, 6 }
+    io.print(kind_name(2), " ", first(xs[0..]))
+    const i = find(xs[0..], 5) orelse @panic("not found")
+    var b: Buf(u8) = .empty
+    defer a.free(b)
+    a.append_str(&b, "bad index ")
+    a.append_int(&b, 7)
+    const j = if (i == 1) i * 10 else fail("never")
+    io.print(i, " ", j)
+    var kept: Buf(i64) = .empty
+    a.push(&kept, 1)
+    if (@len(kept) > 5) {
+        @panic(b)
+    }
+    a.free(kept)
+    _ = find(xs[0..], 9) orelse fail("no 9")
+}

@@ -134,7 +134,7 @@ module Egg
     # Runtime helpers, emitted only when the program uses them
     # (pay only for what you use; also keeps -Wunused-function quiet).
     # Order matters: egg_panic must come first.
-    HELPER_ORDER = %w[egg_panic egg_stdin_prepare egg_args_state egg_args_len egg_args_get egg_clock_now egg_clock_monotonic egg_random_fill egg_secure_zero egg_mul_wide egg_add egg_sub egg_mul egg_div egg_mod egg_neg egg_index egg_slice_check egg_soa_col
+    HELPER_ORDER = %w[egg_panic egg_panic_str egg_stdin_prepare egg_args_state egg_args_len egg_args_get egg_clock_now egg_clock_monotonic egg_random_fill egg_secure_zero egg_mul_wide egg_add egg_sub egg_mul egg_div egg_mod egg_neg egg_index egg_slice_check egg_soa_col
                       egg_str_eq egg_str_cmp egg_print_i64 egg_print_bool egg_print_str egg_print_cstr
                       egg_null_deref egg_print_u64 egg_alloc egg_len_add egg_concat
                       egg_fmt_float egg_print_float egg_cstr egg_kbuf egg_buf_resize egg_args_env
@@ -158,6 +158,16 @@ module Egg
             /* abort() need not flush stdio: keep what the program printed. */
             fflush(stdout);
             fprintf(stderr, "egg panic: %s\\n", msg);
+            abort();
+        }
+      C
+      # @panic(msg): the message is text, not 0-terminated.
+      "egg_panic_str" => <<~C,
+        static void egg_panic_str(egg_str msg) {
+            fflush(stdout);
+            fputs("egg panic: ", stderr);
+            if (msg.len > 0) fwrite(msg.ptr, 1, (size_t)msg.len, stderr);
+            fputc('\\n', stderr);
             abort();
         }
       C
@@ -3754,7 +3764,7 @@ module Egg
                     "egg_udp_send" => %w[egg_net_base egg_net_last],
                     "egg_args_len" => ["egg_args_state"], "egg_args_get" => ["egg_args_state"], "egg_args_env" => ["egg_buf_resize"] }.freeze
     # Helpers that never panic, so need no egg_panic.
-    NO_PANIC = %w[egg_secure_zero egg_mul_wide egg_str_eq egg_str_cmp egg_fmt_float egg_args_state egg_args_len egg_stdin_prepare egg_clock_now egg_clock_monotonic
+    NO_PANIC = %w[egg_panic_str egg_secure_zero egg_mul_wide egg_str_eq egg_str_cmp egg_fmt_float egg_args_state egg_args_len egg_stdin_prepare egg_clock_now egg_clock_monotonic
                   egg_net_base egg_net_last egg_net_close egg_net_prep egg_net_recv egg_sockaddr_port egg_net_port
                   egg_atomic_base egg_atomic_fetch_add egg_atomic_load egg_atomic_swap egg_atomic_cas egg_ref_retain egg_ref_release egg_thread_base egg_thread_join egg_thread_detach egg_chan egg_chan_free egg_chan_sender egg_chan_receiver egg_chan_queue egg_chan_line egg_chan_get egg_chan_line_close
                   egg_chan_tx_close
@@ -4373,7 +4383,7 @@ module Egg
     def helper(name)
       @used[name] = true
       @used["egg_panic"] = true unless name.start_with?("egg_print") || NO_PANIC.include?(name)
-      @need_str = true if %w[egg_str_eq egg_str_cmp egg_print_str egg_concat egg_cstr egg_fs_path egg_fs_read egg_fs_write egg_fs_handle egg_fs_remove egg_fs_rename egg_fs_mkdir egg_fs_stat egg_fs_real egg_dir egg_tcp_write egg_udp_send egg_poll_write egg_args_get egg_args_env].include?(name)
+      @need_str = true if %w[egg_panic_str egg_str_eq egg_str_cmp egg_print_str egg_concat egg_cstr egg_fs_path egg_fs_read egg_fs_write egg_fs_handle egg_fs_remove egg_fs_rename egg_fs_mkdir egg_fs_stat egg_fs_real egg_dir egg_tcp_write egg_udp_send egg_poll_write egg_args_get egg_args_env].include?(name)
       (HELPER_DEPS[name] || []).each { |d| helper(d) }
       name
     end
@@ -4391,7 +4401,7 @@ module Egg
       case t
       when "i64" then "int64_t"
       when "bool" then "bool"
-      when "void" then "void"
+      when "void", "noreturn" then "void"
       when "anyerror" then "int32_t"
       when "str"
         @need_str = true
@@ -4843,12 +4853,12 @@ module Egg
             line("if (#{error}) {")
             @indent += 1
             emit_raw(pre.gsub(/^/, "    "))
-            line("#{code};") unless code.empty?
+            line("#{code};") unless code.empty? || d.expr.ty == "noreturn"
             @indent -= 1
             line("}")
           else
             emit_raw(pre)
-            line("#{code};") unless code.empty?
+            line("#{code};") unless code.empty? || d.expr.ty == "noreturn"
           end
           emitted = true
         end
@@ -5054,6 +5064,11 @@ module Egg
       in ExprStmt[expr: e, discard: true]
         code = expr(e)
         line("(void)(#{code});") unless code.empty?
+      in ExprStmt[expr: e] if e.ty == "noreturn"
+        # The path ends here; C, which cannot see that through every call,
+        # is told so (a non-void function then needs no return after it).
+        expr(e)
+        line("abort();")
       in ExprStmt[expr: e]
         code = expr(e)
         line("#{code};") unless code.empty?
@@ -5365,6 +5380,11 @@ module Egg
 
     # Evaluate code once into a temporary of type t; returns its name.
     def hoist(code, t)
+      if t == "noreturn"
+        # Nothing to keep: run the call now, so nothing after it runs first.
+        line("#{code};") unless code == "0"
+        return "0"
+      end
       name = tmp
       line("#{c_type(t)} #{name} = #{code};")
       name
@@ -5373,6 +5393,9 @@ module Egg
     # Wrap a value for a !T slot: T -> { value, 0 }, error.X -> { .err = X }.
     def coerce(code, from, to)
       return code if to.nil? || from == to
+      # A noreturn expression where a value is wanted: its call has already
+      # run, and any value of the type will do for C.
+      return "((#{c_type(to)}){ 0 })" if from == "noreturn" && to != "void"
       return text_as(code, from, to) if %w[str []u8].include?(to) && text_type?(from)
       return "((#{c_type(to)}){ .value = #{coerce(code, from, @types[to].inner)}, .has = true })" if to.start_with?("?")
       return code unless to.start_with?("!")
@@ -5536,6 +5559,14 @@ module Egg
         a, pre_a = capture { coerce(expr(then_expr), then_expr.ty, e.ty) }
         b, pre_b = capture { coerce(expr(else_expr), else_expr.ty, e.ty) }
         test = cond(c)
+        if e.ty == "noreturn"
+          line("if (#{test}) {")
+          emit_raw(pre_a.gsub(/^(?=.)/, "    "))
+          line("} else {")
+          emit_raw(pre_b.gsub(/^(?=.)/, "    "))
+          line("}")
+          return "0"
+        end
         return "(#{test} ? #{a} : #{b})" if pre_a.empty? && pre_b.empty?
         # A branch needs temporaries: compute only the one that is taken.
         out = tmp
@@ -6131,7 +6162,7 @@ module Egg
         v = hoist(coerce(expr(arg), arg.ty, "[]u8"), "[]u8")
         return -> { "(const uint8_t *)#{v}.ptr, #{v}.len" }
       end
-      v = hoist(expr(arg), k)
+      v = hoist(coerce(expr(arg), arg.ty, k), k)
       lambda do
         b = tmp
         helper("egg_kbuf")
@@ -6224,7 +6255,7 @@ module Egg
         line("(void)#{expr(args[0])};") if put
         rest = put ? args[1..] : args
         k = cmap_key(t, rest[0])
-        expected = hoist(expr(rest[1]), ve)
+        expected = hoist(coerce(expr(rest[1]), rest[1].ty, ve), ve)
         v = put ? cmap_put_value(t, rest[2]) : nil
         old = tmp
         line("#{c_type(ve)} #{old};")
@@ -6457,9 +6488,9 @@ module Egg
                r = tmp
                line("#{c_type(ret)} #{r} = { .err = 0 };")
                call = if m == "Poller.add"
-                        "#{helper('egg_poll_add')}(#{pl}.p, #{codes[0]}.c, 0, 0, (int)#{codes[1]}, &#{r}.value)"
+                        "#{helper('egg_poll_add')}(#{pl}.p, #{coerce(codes[0], args[0].ty, 'TcpConn')}.c, 0, 0, (int)#{codes[1]}, &#{r}.value)"
                       else
-                        "#{helper('egg_poll_add')}(#{pl}.p, NULL, #{codes[0]}.s, 1, 0, &#{r}.value)"
+                        "#{helper('egg_poll_add')}(#{pl}.p, NULL, #{coerce(codes[0], args[0].ty, 'TcpListener')}.s, 1, 0, &#{r}.value)"
                       end
                line("#{r}.err = #{net_error(call)};")
                r
@@ -6557,7 +6588,7 @@ module Egg
                c = hoist(recv, obj.ty)
                r = tmp
                line("#{c_type(ret)} #{r} = { .err = 0 };")
-               line("#{r}.err = #{net_error("#{helper('egg_udp_send')}(#{c}.s, #{codes[0]}, #{coerce(codes[1], args[1].ty, 'str')})")};")
+               line("#{r}.err = #{net_error("#{helper('egg_udp_send')}(#{c}.s, #{coerce(codes[0], args[0].ty, 'Addr')}, #{coerce(codes[1], args[1].ty, 'str')})")};")
                r
              when "Addr.port"
                "#{helper('egg_addr_port')}(#{hoist(recv, obj.ty)})"
@@ -6855,6 +6886,7 @@ module Egg
         @need_str = true
         "((egg_str){ #{c_string(name)}, #{name.bytesize} })"
       when "forget" then "((void)#{expr(a)})"
+      when "panic" then hoist("#{helper('egg_panic_str')}(#{coerce(a.is_a?(SliceExpr) ? slice_expr(a) : expr(a), a.ty, 'str')})", "noreturn")
       when "hashSeed"
         helper("egg_hash_seed")
         hoist("egg_hash_seed()", "i64")
