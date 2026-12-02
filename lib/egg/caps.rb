@@ -71,18 +71,24 @@ module Egg
         direct = sig.direct[cap]
         unless direct.nil?
           line, col, what = direct
-          diags << Diagnostic.new("E130", "'#{display(sig)}' uses #{cap} (#{what}), but its module does not declare it; #{hint}", line, col, mod.file)
+          diags << Diagnostic.new("E130", "#{subject(sig)} uses #{cap} (#{what}), but its module does not declare it; #{hint}", line, col, mod.file)
           next
         end
         call = sig.calls.find { |callee, _, _| caps_of(callee).include?(cap) && !module_of(callee).equal?(mod) }
         next if call.nil?
         callee, line, col = call
-        diags << Diagnostic.new("E130", "'#{display(sig)}' uses #{cap} through '#{display(callee)}', but its module does not declare it; #{hint}", line, col, mod.file)
+        diags << Diagnostic.new("E130", "#{subject(sig)} uses #{cap} through '#{display(callee)}', but its module does not declare it; #{hint}", line, col, mod.file)
       end
     end
 
     def module_of(sig)
       @checker.modules[sig.func.mod || ""]
+    end
+
+    # Who uses a capability, in a message: 'f', or a comptime expression,
+    # whose function has no name of the source (typecheck.rb).
+    def subject(sig)
+      sig.name.start_with?("comptime#") ? "this comptime expression" : "'#{display(sig)}'"
     end
 
     # "Point.len", "max(i64)", "m.f"

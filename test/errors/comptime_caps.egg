@@ -1,0 +1,13 @@
+// error: E130 @9
+// Comptime code that allocates needs `uses alloc` like any other code; the
+// message names the comptime expression, not its function.
+uses io
+
+const m = @import("lib/static_tab.egg")
+
+// It allocates through m.hold.
+const H = comptime m.hold(@comptimeAllocator())
+
+fn main(io: Io) void {
+    io.print(@len(H.items))
+}
