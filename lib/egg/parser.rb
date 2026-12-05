@@ -416,6 +416,14 @@ module Egg
         While.new(cond, body, t.line, t.col)
       elsif kw?("for")
         parse_for
+      elsif kw?("inline")
+        advance
+        error_here("expected 'for' after 'inline'") unless kw?("for")
+        f = parse_for
+        f.inline = true
+        f.line = t.line
+        f.col = t.col
+        f
       elsif kw?("switch")
         parse_switch
       elsif kw?("select")
@@ -454,6 +462,7 @@ module Egg
       in Var[name:] then name
       in Field[obj:] then assign_root(obj)
       in Index[obj:] then assign_root(obj)
+      in Builtin[name: "field", args: [obj, _]] then assign_root(obj)
       in Deref then "*"
       else nil
       end
@@ -561,7 +570,7 @@ module Egg
               names << "error.#{expect(:ident, "error name").text}"
             else
               expect_op(".")
-              names << expect(:ident, "member name").text
+              names << expect_name("member name").text
             end
             break unless op?(",")
             advance
@@ -933,7 +942,7 @@ module Egg
         Builtin.new(t.text, parse_args, t.line, t.col)
       elsif op?(".")
         advance
-        name = expect(:ident, "enum member after '.'")
+        name = expect_name("enum member after '.'")
         EnumLit.new(name.text, t.line, t.col)
       elsif kw?("error")
         advance
@@ -1080,6 +1089,13 @@ module Egg
     def expect(kind, what)
       return advance if at?(kind)
       error_here("expected #{what}, found #{describe(cur)}")
+    end
+
+    # A name after '.': a keyword is one too there (.struct, an arm of a
+    # switch on @typeInfo(T)), since nothing else can follow the dot.
+    def expect_name(what)
+      return advance if at?(:kw) && cur.text.match?(/\A[a-z]+\z/)
+      expect(:ident, what)
     end
 
     def expect_op(text)

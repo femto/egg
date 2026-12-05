@@ -64,7 +64,9 @@ module Egg
   Assign   = Struct.new(:name, :value, :line, :col, :target)
   If       = Struct.new(:cond, :then_body, :else_body, :line, :col, :capture) # else_body: Block, If or nil; capture: |v| name
   While    = Struct.new(:cond, :body, :line, :col)
-  For      = Struct.new(:iter, :var, :index_var, :body, :line, :col)      # for (xs) |x| / |x, i|
+  # for (xs) |x| / |x, i|; inline: `inline for` over a list known when
+  # compiling, which the checker unrolls (one copy of body per item)
+  For      = Struct.new(:iter, :var, :index_var, :body, :line, :col, :inline)
   # switch (x) { .a, .b => { } .c => |payload| { } else => { } }
   Switch    = Struct.new(:subject, :arms, :line, :col)
   # names: member names, nil for `else`; capture: payload name or nil;
@@ -117,6 +119,12 @@ module Egg
   # of a function of no parameters (info[:sig]), the comptime program runs
   # it, and info[:lit] is the value it gave, as a literal of type ty.
   ComptimeExpr = Struct.new(:expr, :line, :col, :ty, :info)
+  # A value known only when compiling, from @typeInfo(T): val is
+  # [:info, T] (the union @typeInfo gives), [:payload, T] (what a switch
+  # arm on it captures), [:fields, T], [:field, T, i] or [:error] (already
+  # reported). The checker replaces names bound to one with it, then
+  # reduces f.name to a StrLit, f.type to a TypeExpr; any left is E161.
+  CtVal      = Struct.new(:val, :line, :col, :ty, :info)
   # fn(x: T) R { ... }: a closure, which may use the locals around it
   FnLit      = Struct.new(:params, :ret, :body, :line, :col, :ty, :info)
 
