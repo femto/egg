@@ -3451,6 +3451,60 @@ fn main(io: Io) void {
 }
 ```
 
+A function a type declares is a value too, written with the type's name:
+`Parser.next_token`, `Box(i64).get`. Its type is the function's as
+declared, so a method's `self` is its first parameter, with its mode:
+`fn next_token(inout self: Parser) bool` gives a `fn(inout Parser) bool`,
+and `p.next_token()` is `Parser.next_token(&p)` written as a method call.
+A function without `self` (`Point.origin`) is one like any other. As with
+Zig's `T.f` and Rust's `T::f`, nothing is bound: the value takes the
+receiver as an argument, so `p.next_token` without a call is not a value
+(write a closure, `fn() bool { return p.next_token() }`). A member of an
+enum or union is its member, not a function of that name.
+
+```egg
+// expect: true 1
+// expect: 12 5
+uses io
+
+const Parser = struct {
+    pos: i64
+
+    fn next_token(inout self: Parser) i64 {
+        self.pos = self.pos + 1
+        return self.pos
+    }
+
+    fn at_two(inout self: Parser) bool {
+        return self.next_token() == 2
+    }
+
+    fn plus(self: Parser, n: i64) i64 {
+        return self.pos + n
+    }
+
+    // Runs callback, then puts the position back.
+    fn look_ahead(inout self: Parser, callback: fn(inout Parser) bool) bool {
+        const saved = self.pos
+        const result = callback(&self)
+        self.pos = saved
+        return result
+    }
+}
+
+fn apply(f: fn(Parser, i64) i64, p: Parser) i64 {
+    return f(p, 10)
+}
+
+fn main(io: Io) void {
+    var p = Parser{ .pos = 1 }
+    io.print(p.look_ahead(Parser.at_two), " ", p.pos)
+    const next = Parser.next_token
+    _ = next(&p)
+    io.print(apply(Parser.plus, p), " ", next(&p) + 2)
+}
+```
+
 For the capability check, taking a function as a value counts as calling
 it: the function that takes it uses what it uses. Whoever receives the
 value may call it, as whoever receives an `Io` may print: a module without

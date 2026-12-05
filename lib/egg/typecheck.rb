@@ -2971,6 +2971,14 @@ module Egg
         if t == "type"
           enum_t = obj.info[:type]
           info = @types[enum_t]
+          # Point.norm: a function the type declares, as a value of its
+          # declared type (a method's self is its first parameter), unless
+          # the name is a member of the enum or union.
+          member = info && %i[union enum].include?(info.kind) && (info.kind == :enum ? info.members.include?(name) : (info.fields || []).any? { |f| f[0] == name })
+          if !member && !enum_t.nil?
+            sig = @sigs[method_key(enum_t, name)]
+            return fn_value(e, sig, "#{enum_t}.#{name}", line, col) unless sig.nil?
+          end
           return union_tag_value(e, info, enum_t, name, line, col) if info&.kind == :union
           if %i[buf soa].include?(info&.kind)
             if name == "empty"

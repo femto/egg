@@ -1,0 +1,16 @@
+// error: E122 @14
+uses io
+
+const P = struct {
+    pos: i64
+
+    fn next(inout self: P) i64 {
+        self.pos = self.pos + 1
+        return self.pos
+    }
+}
+
+fn main(io: Io) void {
+    const f = P.missing
+    io.print(f)
+}
