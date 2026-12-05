@@ -500,7 +500,7 @@ module Egg
           end
         in Field[obj:]
           walk_expr(obj)
-        in Index[obj:, index:]
+        in Egg::Index[obj:, index:]
           walk_expr(obj)
           walk_expr(index)
         in SliceExpr[obj:, lo:, hi:]

@@ -378,6 +378,45 @@ def check_lsp_catch
   report(status.success? && err.empty?, "lsp catch session ends cleanly", err)
 end
 
+# Indexing (xs[i]) and method calls on indexed elements (xs[i].m()).
+def check_lsp_index
+  uri = "file:///t/idx.egg"
+  src = <<~EGG
+    uses alloc, io
+
+    const Box = struct {
+        v: i64
+
+        fn get(self: Box) i64 {
+            return self.v
+        }
+    }
+
+    fn main(io: Io, a: Allocator) void {
+        var xs: Buf(Box) = .empty
+        defer a.free(xs)
+        a.push(&xs, Box{ .v = 7 })
+        io.print(xs[0].get())
+    }
+  EGG
+  doc = { "uri" => uri }
+  at = ->(line, ch) { { "textDocument" => doc, "position" => { "line" => line, "character" => ch } } }
+  req = [
+    { "id" => 1, "method" => "initialize", "params" => {} },
+    { "method" => "textDocument/didOpen", "params" => { "textDocument" => doc.merge("text" => src) } },
+    { "id" => 2, "method" => "textDocument/definition", "params" => at.(14, 14) }, # xs in xs[0].get()
+    { "id" => 3, "method" => "textDocument/definition", "params" => at.(14, 20) }, # get in xs[0].get()
+    { "id" => 4, "method" => "shutdown" },
+    { "method" => "exit" }
+  ]
+  replies, diags, status, err = lsp_session(req)
+  start = ->(id) { r = replies.dig(id, "result", "range", "start"); r && [r["line"], r["character"]] }
+  report(diags.first == [], "lsp index source has no errors", diags.first.inspect)
+  report(start.(2) == [11, 8], "lsp definition of indexed variable", start.(2).inspect)
+  report(start.(3) == [5, 7], "lsp definition of method on indexed element", start.(3).inspect)
+  report(status.success? && err.empty?, "lsp index session ends cleanly", err)
+end
+
 # v1 syntax: types and methods in the outline, method and type navigation.
 # Fs errors a program cannot set up by itself. As root permissions do not
 # apply, and /dev/full is only on some systems.
@@ -2245,6 +2284,7 @@ Dir.mktmpdir do |dir|
   check_lsp_generics
   check_lsp_v1
   check_lsp_catch
+  check_lsp_index
   check_lsp_alias
   check_lsp_capture
   check_fs_errors(dir)

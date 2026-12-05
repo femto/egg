@@ -649,11 +649,11 @@ hover, outline, errors as you type (all served by `eggc lsp`) and
 breakpoints. Install it with:
 
 ```bash
-code --install-extension editors/vscode/egg-lang-0.0.5.vsix
+code --install-extension editors/vscode/egg-lang-0.0.6.vsix
 ```
 
 Or in VS Code: Extensions view → `...` menu → *Install from VSIX...* →
-pick `editors/vscode/egg-lang-0.0.5.vsix`. Reload the window and `.egg`
+pick `editors/vscode/egg-lang-0.0.6.vsix`. Reload the window and `.egg`
 files are highlighted.
 
 To work on the extension without repackaging, build it once, symlink the
@@ -661,7 +661,7 @@ folder and reload (rerun the build after changing `extension.js`):
 
 ```bash
 (cd editors/vscode && npm install && npm run vscode:prepublish)
-ln -s "$PWD/editors/vscode" ~/.vscode/extensions/femto.egg-lang-0.0.5
+ln -s "$PWD/editors/vscode" ~/.vscode/extensions/femto.egg-lang-0.0.6
 ```
 
 Rebuild the `.vsix` with `cd editors/vscode && npx @vscode/vsce package --no-dependencies`.
