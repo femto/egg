@@ -1,0 +1,29 @@
+// error: E116 @9
+// error: E116 @13
+// error: E116 @17
+// error: E116 @22
+// error: E117 @24
+uses alloc
+
+// A slice of slices is made at a call and only read there.
+fn keep(ps: [][]u8) [][]u8 {
+    return ps
+}
+
+fn write(inout ps: [][]u8) void {
+    ps[0] = "x"
+}
+
+const Holder = struct { ps: [][]u8 }
+
+fn main(a: Allocator) void {
+    var b = a.concat("a", "b")
+    defer a.free(b)
+    const xs = [_][]u8{ b }[0..]
+    _ = @len(xs)
+    grow(a, &b, [_][]u8{ b }[0..])
+}
+
+fn grow(a: Allocator, inout b: Buf(u8), ps: [][]u8) void {
+    a.push(&b, @as(u8, @len(ps)))
+}

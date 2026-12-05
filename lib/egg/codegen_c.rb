@@ -5390,6 +5390,39 @@ module Egg
       name
     end
 
+    # Storage a value lends from (an array that is sliced, a closure's
+    # captures) must outlive what views it. In a branch of an if with a
+    # value, or an orelse or catch fallback, lines run in a C block of
+    # their own that ends before the value is used, so the variable is
+    # declared before the branching starts (with_branch_decls) and only
+    # assigned inside.
+    def hoist_lent(code, t, ctype = c_type(t))
+      name = tmp
+      if @branch_decls.nil?
+        line("#{ctype} #{name} = #{code};")
+        return name
+      end
+      @branch_decls << "#{ctype} #{name};"
+      line("#{name} = #{code};")
+      name
+    end
+
+    def with_branch_decls
+      outer = @branch_decls
+      @branch_decls = []
+      at = @out.length
+      indent = @indent
+      result = yield
+      decls = @branch_decls
+      @branch_decls = outer
+      if outer.nil?
+        @out.insert(at, decls.map { |d| "#{'    ' * indent}#{d}\n" }.join)
+      else
+        outer.concat(decls)
+      end
+      result
+    end
+
     # Wrap a value for a !T slot: T -> { value, 0 }, error.X -> { .err = X }.
     def coerce(code, from, to)
       return code if to.nil? || from == to
@@ -5555,6 +5588,19 @@ module Egg
           line("if (#{r}.err) return (#{c_type(@sig.ret)}){ .err = #{r}.err };")
         end
         e.ty == "void" ? "" : "#{r}.value"
+      in IfExpr
+        with_branch_decls { if_expr(e) }
+      in Orelse
+        with_branch_decls { orelse_expr(e) }
+      in Catch
+        with_branch_decls { catch_expr(e) }
+      else
+        raise "codegen: unhandled expression #{e.class}"
+      end
+    end
+
+    def if_expr(e)
+      case e
       in IfExpr[cond: c, then_expr:, else_expr:]
         a, pre_a = capture { coerce(expr(then_expr), then_expr.ty, e.ty) }
         b, pre_b = capture { coerce(expr(else_expr), else_expr.ty, e.ty) }
@@ -5580,6 +5626,11 @@ module Egg
         line("    #{out} = #{b};")
         line("}")
         out
+      end
+    end
+
+    def orelse_expr(e)
+      case e
       in Orelse[expr: inner, fallback:]
         r = hoist(expr(inner), inner.ty)
         out = tmp
@@ -5596,6 +5647,11 @@ module Egg
         line("    #{out} = #{r}.value;")
         line("}")
         out
+      end
+    end
+
+    def catch_expr(e)
+      case e
       in Catch[expr: inner, fallback:, capture:]
         r = hoist(expr(inner), inner.ty)
         out = nil
@@ -5631,8 +5687,6 @@ module Egg
         line("    #{out} = #{r}.value;")
         line("}")
         out
-      else
-        raise "codegen: unhandled expression #{e.class}"
       end
     end
 
@@ -7045,6 +7099,8 @@ module Egg
                p = tmp
                line("#{c_type(t)} *#{p} = &#{lvalue(obj)};")
                "(*#{p})"
+             elsif @types[t]&.kind == :array
+               hoist_lent(expr(obj), t)
              else
                hoist(expr(obj), t)
              end
@@ -7184,8 +7240,7 @@ module Egg
       env = "NULL"
       unless caps.empty?
         @closure_decls << "struct #{name}_env { #{fields.join(' ')} };\n"
-        env = tmp
-        line("struct #{name}_env #{env} = { #{caps.map { |n, _, _| "&#{var_ref(n)}" }.join(', ')} };")
+        env = hoist_lent("((struct #{name}_env){ #{caps.map { |n, _, _| "&#{var_ref(n)}" }.join(', ')} })", nil, "struct #{name}_env")
         env = "&#{env}"
       end
       gen_closure_fn(e, sig, name, caps)
@@ -7193,8 +7248,9 @@ module Egg
     end
 
     def gen_closure_fn(e, sig, name, caps)
-      saved = [@out, @indent, @locals, @defers, @loop_marks, @sig, @tmp]
+      saved = [@out, @indent, @locals, @defers, @loop_marks, @sig, @tmp, @branch_decls]
       @out = +""
+      @branch_decls = nil
       @sig = sig
       @tmp = 0
       @locals = [{}]
@@ -7219,7 +7275,7 @@ module Egg
       line("return (#{c_type('!void')}){ 0 };") if sig.ret == "!void"
       @out << "}\n\n"
       @closure_defs << @out
-      @out, @indent, @locals, @defers, @loop_marks, @sig, @tmp = saved
+      @out, @indent, @locals, @defers, @loop_marks, @sig, @tmp, @branch_decls = saved
     end
 
     def local(name)

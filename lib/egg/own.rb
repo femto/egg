@@ -364,6 +364,8 @@ module Egg
       in Var[name:] then @slices.key?(name) ? @slices[name][0] : [name]
       in Field[obj:, name:] then paths_of(obj).map { |p| "#{p}.#{name}" }
       in Index[obj:] then paths_of(obj)
+      # [_][]u8{ x, y }[0..]: every path its slices view.
+      in SliceExpr[obj: ArrayLit => lit] if @checker.slices_lit?(lit) then lit.items.flat_map { |i| paths_of(i) }.uniq
       in SliceExpr[obj:] then paths_of(obj)
       in MethodCall[obj:, info: { soa_field: String => f }] then paths_of(obj).map { |p| "#{p}.#{f}" }
       in Call | MethodCall then (e.info&.dig(:borrow_args) || []).flat_map { |a| paths_of(a) }.uniq
@@ -1129,9 +1131,11 @@ module Egg
         end
         @pending.slice!(mark..)
       in ArrayLit[items:]
+        # An array of slices ([_][]u8{ x, y }[0..]) borrows each one.
+        slices = @checker.slices_lit?(e)
         mark = @pending.length
         items.each do |i|
-          walk(i)
+          walk(i, slices)
           hold(i, "#{e.ty} literal")
         end
         @pending.slice!(mark..)
