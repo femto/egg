@@ -52,7 +52,9 @@ fn add(a: i64, b: i64) i64 {
 - Source is UTF-8. Identifiers are ASCII: `[A-Za-z_][A-Za-z0-9_]*`.
 - Keywords: `fn return if else while for break continue switch var const
   true false and or struct enum union distinct try catch orelse error inout sink comptime uses
-  allow extern link owned null defer errdefer`.
+  allow extern link owned null defer errdefer inline`. After a `.`, a
+  keyword is a name like any other (`.struct`, an arm of a switch on
+  `@typeInfo(T)`, section 14).
 - Integer literals are decimal digits, optionally separated by `_`
   (`1_000_000`), at most 18446744073709551615; `0x` starts a hex one
   (`0xff`, `0xffff_0000`) and `0b` a binary one (`0b1010`). A literal's type comes from
@@ -1975,6 +1977,127 @@ fn main(io: Io) void {
 }
 ```
 
+**Reflection.** `@typeInfo(T)` describes the type T, as Zig's does: it is
+a union known only when compiling, whose member says what kind of type T
+is and whose payload has what that kind has:
+
+| Member | Payload |
+| --- | --- |
+| `.int` | `bits` (`i64`), `signed` (`bool`); `usize` has 64 bits |
+| `.float` | `bits` |
+| `.array` | `len`, `child` (the element type) |
+| `.slice`, `.optional`, `.pointer`, `.buf` | `child` |
+| `.error_union` | `payload` (T of `!T`) |
+| `.struct` | `fields`: each has `name` (a `str`) and `type` |
+| `.union` | `fields`: its members, each with `name` and `type` (`void` for a member with no payload) |
+| `.enum` | `fields`: its values, each with `name` |
+| `.bool`, `.str`, `.void`, `.noreturn`, `.anyerror`, `.fn` | none |
+| `.opaque` | none: every other built-in type (`Io`, `MultiArrayList(T)`, `Shared(T)`, ...), which, as for `@hasField`, has no fields here |
+
+A distinct type is described as its base type. A union is read only by
+`switch` (section 10), and so is this one: a switch on `@typeInfo(T)` is
+decided when compiling, so only the arm it chooses is checked and
+generated (an arm `|info|` captures the payload, and `else` takes any
+member not listed, as in any switch). `@typeInfo(T) == .struct` is a
+condition of a comptime `if`, like `T == str`. A `const` may hold the
+union, a payload or a list of fields; nothing else may hold one, as no
+value of it exists when the program runs (E161).
+
+`inline for (info.fields) |f| { ... }`, or `|f, i|` with the index, is
+the loop over such a list: it is unrolled when compiling, into one copy of
+its body for each field, in which f is that field. `f.name` is then a
+`str` and `f.type` a type, as if written there, so the body may call a
+generic function with `f.type` or compare it (`if (f.type == i64)`). A
+`break` or `continue` cannot leave an inline for (E161), and it walks
+nothing else (E161). `@len(info.fields)` is the number of fields.
+
+`@field(v, name)` is the field of v named by `name`, a `str` known when
+compiling (a literal, or `f.name`): it is exactly `v.name` written out, so
+it reads, assigns (`@field(p, f.name) = 0`) and borrows as that does, and
+on a type it names a value of an enum (`@field(Color, f.name)` is
+`Color.red` for the field `red`). With these a function can do
+something for every field of any struct: write it as JSON, compare it,
+copy it.
+
+```egg
+// expect: {"name":"Ada","age":36,"ok":true}
+// expect: 3
+uses io, alloc
+
+const Color = enum { red, green }
+
+const Person = struct {
+    name: str
+    age: u32
+    ok: bool
+}
+
+fn write(comptime T: type, a: Allocator, inout out: Buf(u8), v: T) void {
+    switch (@typeInfo(T)) {
+        .int => {
+            a.append_int(&out, v)
+        }
+        .bool => {
+            a.append_str(&out, if (v) "true" else "false")
+        }
+        .str => {
+            a.append_str(&out, "\"")
+            a.append_str(&out, v)
+            a.append_str(&out, "\"")
+        }
+        .struct => |info| {
+            a.append_str(&out, "{")
+            inline for (info.fields) |f, i| {
+                if (i > 0) {
+                    a.append_str(&out, ",")
+                }
+                a.append_str(&out, "\"")
+                a.append_str(&out, f.name)
+                a.append_str(&out, "\":")
+                write(f.type, a, &out, @field(v, f.name))
+            }
+            a.append_str(&out, "}")
+        }
+        else => {
+            @compileError("write takes numbers, bools, text and structs of them")
+        }
+    }
+}
+
+fn count(comptime T: type) i64 {
+    const info = @typeInfo(T)
+    switch (info) {
+        .struct => |s| {
+            return @len(s.fields)
+        }
+        else => {
+            return 0
+        }
+    }
+}
+
+fn main(io: Io, a: Allocator) void {
+    var out: Buf(u8) = .empty
+    defer a.free(out)
+    write(Person, a, &out, Person{ .name = "Ada", .age = 36, .ok = true })
+    io.print(out)
+    io.print(count(Person))
+}
+```
+
+```egg
+// error: E161
+uses io
+
+fn main(io: Io) void {
+    var info = @typeInfo(i64)
+    io.print(1)
+}
+```
+
+`examples/reflection.egg` is a fuller JSON writer: enums, optionals,
+arrays, nested structs and a `Buf(u8)` field.
+
 **Values worked out when compiling.** `comptime e` is e computed when
 the program is compiled: its value is written into the program, as if
 it had been typed there. e is ordinary code, checked and run as code is
@@ -2147,6 +2270,8 @@ Builtins start with `@`; any other name is E112.
 | `@sizeOf(T)` | size of a value of type T in bytes, as `i64` |
 | `@typeName(T)` | the type's name, as a `str` |
 | `@hasDecl(T, "m")` | whether the type T declares the method m; only in an `if` condition, which it decides at compile time (section 14) |
+| `@typeInfo(T)` | what the type T is, as a union known only when compiling: switch on it, keep it in a `const`, walk its fields with `inline for` (section 14) |
+| `@field(v, name)` | `v.name`, for a name known when compiling (a literal or `f.name` from `@typeInfo`); on an enum type, its value of that name (section 14) |
 | `@hasField(T, "f")` | whether the type T has the field f (a union's member, an enum's value); only in an `if` condition, as `@hasDecl` (section 14) |
 | `@errorName(e)` | the name of the error `e: anyerror`, without `error.`, as a `str` (section 13) |
 | `@panic(msg)` | ends the program: prints `egg panic: msg` (msg is text) and aborts, as a runtime panic does; its type is `noreturn` (section 5) |

@@ -3884,6 +3884,8 @@ module Egg
       # A comptime expression's function is no function of the source: it
       # is not one left out.
       @skipped = @checker.concrete.reject { |sig| sig.c_name.start_with?("egg_comptime_") }.map { |sig| [sig.func.mod, sig.func.line] }.uniq.reject { |k| kept[k] }
+      # So are the arms of a switch on @typeInfo(T) that no T chose.
+      @checker.ct_arms.each { |k, chosen| @skipped << k unless chosen }
       @out = emitted.map { |sig| @bodies[sig] }.join
       if comptime.nil?
         gen_entry
