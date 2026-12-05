@@ -1,0 +1,60 @@
+// error: E161 @22
+// error: E110 @23
+// error: E161 @24
+// error: E161 @26
+// error: E122 @30
+// error: E122 @33
+// error: E103 @34
+// error: E161 @38
+// error: E122 @40
+// error: E161 @41
+// error: E127 @47
+// error: E127 @51
+// error: E125 @54
+// error: E122 @55
+uses io
+
+const P = struct {
+    x: i64
+}
+
+fn bad(comptime T: type, io: Io, v: T, n: str) void {
+    var info = @typeInfo(T)
+    const unused = @typeInfo(T)
+    io.print(@typeInfo(T))
+    const xs = [2]i64{ 1, 2 }
+    inline for (xs) |x| {
+        io.print(x)
+    }
+    switch (@typeInfo(T)) {
+        .strukt => {}
+        .struct => |s| {
+            inline for (s.fields) |f| {
+                io.print(f.size)
+                io.print(@field(v, n))
+            }
+            inline for (s.fields) |f| {
+                io.print(f.name)
+                break
+            }
+            io.print(s.bits)
+            inline for (s) |g| {
+                io.print(g)
+            }
+        }
+        else => {}
+    }
+    switch (@typeInfo(T)) {
+        .int => {}
+    }
+    switch (@typeInfo(bool)) {
+        .bool => |b| {}
+        else => {}
+    }
+    io.print(@typeInfo(3))
+    io.print(@field(v, "nope"))
+}
+
+fn main(io: Io) void {
+    bad(P, io, P{ .x = 1 }, "x")
+}

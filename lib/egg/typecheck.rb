@@ -175,7 +175,7 @@ module Egg
                       "ptrAdd" => 2, "ptrCast" => 2, "intFromPtr" => 1, "ptrFromInt" => 2, "strPtr" => 1,
                       "bufPtr" => 1, "sliceFromPtr" => 2, "parseF64" => 1, "secureZero" => 1,
                       "mulWide" => 2, "hashSeed" => 0, "hash" => 2, "eql" => 2, "keyBytes" => 2, "checkKey" => 1,
-                      "floatBits" => 1, "hasDecl" => 2, "hasField" => 2, "clockNow" => 0, "clockMonotonic" => 0, "randomFill" => 1,
+                      "floatBits" => 1, "hasDecl" => 2, "hasField" => 2, "typeInfo" => 1, "field" => 2, "clockNow" => 0, "clockMonotonic" => 0, "randomFill" => 1,
                       "comptimeAllocator" => 0 }.freeze
     # Builtins only the standard library may call: std/text's parse_float
     # is @parseF64, which the C library's strtod rounds; std/map hashes a
@@ -221,7 +221,7 @@ module Egg
     # Prefixes of generated C names.
     C_PREFIXES = %w[egg_ fn_ ty_ v_ f_ m_ _t].freeze
 
-    attr_reader :diagnostics, :types, :type_order, :concrete, :error_names, :main_sig, :modules, :externs, :comptimes, :closures
+    attr_reader :ct_arms, :diagnostics, :types, :type_order, :concrete, :error_names, :main_sig, :modules, :externs, :comptimes, :closures
 
     def initialize(program)
       @program = program
@@ -253,6 +253,8 @@ module Egg
       @registering = 0     # depth of register_decl calls under way
       @elem_checks = []    # E141 checks waiting for those to finish
       @externs = []        # Sigs of extern fns, every declaration, in order
+      @ct_hits = 0         # names ct_subst replaced (a const from @typeInfo must be used)
+      @ct_arms = {}        # [module, line] of each arm of a switch on @typeInfo -> chosen by some instance
       @extern_c = {}       # C name -> Sig, to catch clashing declarations
       @modules = program.modules || { "" => ModuleInfo.new("", nil, nil, program.uses || [], {}, [], [], program.allows || [], program.links || []) }
       @mod = @modules[""]
@@ -2090,7 +2092,13 @@ module Egg
 
     def check_block(block)
       @scopes << {}
-      block.stmts.each { |s| check_stmt(s) }
+      stmts = block.stmts
+      i = 0
+      while i < stmts.length
+        ct_prepare(stmts, i)
+        check_stmt(stmts[i])
+        i += 1
+      end
       close_scope(@scopes.pop)
     end
 
@@ -2879,8 +2887,12 @@ module Egg
         end
         "error"
       in TypeExpr[type:, line:, col:]
-        e.info[:type] = resolve_type(type, line, col)
+        # f.type from @typeInfo is already resolved.
+        e.info[:type] = resolve_type(type, line, col) unless e.info[:canon]
         "type"
+      in CtVal[val:, line:, col:]
+        err("E161", "#{ct_what(val)} is known only when compiling: switch on it, walk it with inline for, or read a name, type or number from it", line, col) unless val[0] == :error
+        "error"
       in Unary[op:, operand:, line:, col:]
         if op == "-" && operand.is_a?(IntLit)
           # -128 as one literal, so it fits i8.
@@ -4860,6 +4872,450 @@ module Egg
       end
     end
 
+    # ---- reflection: @typeInfo(T), inline for, @field ----------------------
+    #
+    # @typeInfo(T) is a union known only when compiling (a CtVal). Before a
+    # statement is checked, ct_prepare reduces what it can: f.name to a
+    # StrLit, f.type to a TypeExpr, @field(v, "x") to v.x. A const holding
+    # such a value, an `inline for` over a list of them and a switch on one
+    # are replaced by `if (true) { ... }` blocks with the value put in place
+    # of the name, so the code after the checker sees only ordinary nodes.
+
+    # The members of @typeInfo(T), and what each one's payload has.
+    CT_TAGS = { "int" => %w[bits signed], "float" => %w[bits], "bool" => [], "str" => [], "void" => [],
+                "noreturn" => [], "anyerror" => [], "array" => %w[len child], "slice" => %w[child],
+                "optional" => %w[child], "pointer" => %w[child], "error_union" => %w[payload],
+                "buf" => %w[child], "struct" => %w[fields], "enum" => %w[fields], "union" => %w[fields],
+                "fn" => [], "opaque" => [] }.freeze
+
+    # The member of @typeInfo(T) for the type t. A distinct type is its
+    # base type's; built-in types other than those listed are opaque, as
+    # they have no declarations (@hasDecl).
+    def ct_tag(t)
+      t = under(t)
+      return "int" if INT_TYPES.include?(t)
+      return "float" if FLOAT_TYPES.include?(t)
+      return t if %w[bool str void noreturn anyerror].include?(t)
+      info = @types[t]
+      return "opaque" if info.nil?
+      case info.kind
+      when :array then "array"
+      when :slice then "slice"
+      when :opt then "optional"
+      when :ptr then "pointer"
+      when :err then "error_union"
+      when :buf then "buf"
+      when :fn, :closure then "fn"
+      when :struct, :union, :enum then @decls.key?(t) || info.fn_line ? info.kind.to_s : "opaque"
+      else "opaque"
+      end
+    end
+
+    # [[name, type or nil], ...]: the fields of a struct, the members of a
+    # union (void when it has no payload), the values of an enum (no type).
+    def ct_fields(t)
+      info = @types[t]
+      return info.members.map { |m| [m, nil] } if info.kind == :enum
+      info.fields.map { |f| [f[0], f[1] || "void"] }
+    end
+
+    # v.name for a value known when compiling: a CtVal, a literal, a
+    # TypeExpr, or nil after reporting why not.
+    def ct_member(v, name, line, col)
+      case v[0]
+      when :payload
+        t = v[1]
+        tag = ct_tag(t)
+        unless CT_TAGS[tag].include?(name)
+          err("E122", "the .#{tag} member of @typeInfo(#{t}) has no '#{name}'#{CT_TAGS[tag].empty? ? '' : " (it has #{CT_TAGS[tag].join(', ')})"}", line, col)
+          return nil
+        end
+        info = @types[under(t)]
+        case name
+        when "bits" then IntLit.new(tag == "int" ? int_bits(t) : under(t)[1..].to_i, line, col)
+        when "signed" then BoolLit.new(signed?(under(t)), line, col)
+        when "len" then IntLit.new(info.len, line, col)
+        when "child" then ct_type_expr(info.elem || info.inner, line, col)
+        when "payload" then ct_type_expr(info.inner, line, col)
+        else CtVal.new([:fields, t], line, col)
+        end
+      when :field
+        fname, ftype = ct_fields(v[1])[v[2]]
+        case name
+        when "name" then StrLit.new(fname, line, col)
+        when "type"
+          return ct_type_expr(ftype, line, col) unless ftype.nil?
+          err("E122", "an enum value has a name and no type", line, col)
+          nil
+        else
+          err("E122", "a field from @typeInfo has 'name' and 'type', not '#{name}'", line, col)
+          nil
+        end
+      when :info
+        err("E122", "@typeInfo(#{v[1]}) is a union: switch on it to read its .#{ct_tag(v[1])} member", line, col)
+        nil
+      when :fields
+        err("E122", "a list of fields has no '#{name}': walk it with inline for, or take @len of it", line, col)
+        nil
+      else nil
+      end
+    end
+
+    def ct_type_expr(t, line, col)
+      e = TypeExpr.new(t, line, col)
+      e.info = { type: t, canon: true }
+      e
+    end
+
+    # Reduces what is known when compiling in expression e (not in blocks
+    # inside it, which are reduced when they are checked); returns e or
+    # what replaces it.
+    def ct_lower(e)
+      case e
+      in nil then nil
+      in Builtin[name: "typeInfo", args: [a]]
+        e.args[0] = ct_lower(a)
+        t = comptime_type(e.args[0])
+        t.nil? ? e : CtVal.new([:info, t], e.line, e.col)
+      in Builtin[name: "field", args: [obj, n]]
+        e.args[0] = ct_lower(obj)
+        e.args[1] = ct_lower(n)
+        return e unless e.args[1].is_a?(StrLit)
+        Field.new(e.args[0], e.args[1].value, e.line, e.col)
+      in Builtin[name: "len", args: [a]]
+        e.args[0] = ct_lower(a)
+        return IntLit.new(ct_fields(e.args[0].val[1]).length, e.line, e.col) if e.args[0].is_a?(CtVal) && e.args[0].val[0] == :fields
+        e
+      in Builtin[args:]
+        (0...args.length).each { |i| args[i] = ct_lower(args[i]) }
+        e
+      in Field[obj:, name:, line:, col:]
+        e.obj = ct_lower(obj)
+        return e unless e.obj.is_a?(CtVal)
+        r = ct_member(e.obj.val, name, line, col)
+        r.nil? ? CtVal.new([:error], line, col) : r
+      in Unary[operand:]
+        e.operand = ct_lower(operand)
+        e
+      in Binary[lhs:, rhs:]
+        e.lhs = ct_lower(lhs)
+        e.rhs = ct_lower(rhs)
+        e
+      in Call[args:]
+        (0...args.length).each { |i| args[i] = ct_lower(args[i]) }
+        e
+      in MethodCall[obj:, args:]
+        e.obj = ct_lower(obj)
+        (0...args.length).each { |i| args[i] = ct_lower(args[i]) }
+        e
+      in Index[obj:, index:]
+        e.obj = ct_lower(obj)
+        e.index = ct_lower(index)
+        e
+      in SliceExpr[obj:, lo:, hi:]
+        e.obj = ct_lower(obj)
+        e.lo = ct_lower(lo)
+        e.hi = ct_lower(hi)
+        e
+      in StructLit[fields:]
+        fields.each { |f| f[1] = ct_lower(f[1]) }
+        e
+      in ArrayLit[items:]
+        (0...items.length).each { |i| items[i] = ct_lower(items[i]) }
+        e
+      in AddrOf[expr:]
+        e.expr = ct_lower(expr)
+        e
+      in Deref[expr:]
+        e.expr = ct_lower(expr)
+        e
+      in Try[expr:]
+        e.expr = ct_lower(expr)
+        e
+      in Catch[expr:, fallback:]
+        e.expr = ct_lower(expr)
+        e.fallback = ct_lower_fallback(fallback)
+        e
+      in Orelse[expr:, fallback:]
+        e.expr = ct_lower(expr)
+        e.fallback = ct_lower_fallback(fallback)
+        e
+      in IfExpr[cond:, then_expr:, else_expr:]
+        e.cond = ct_lower(cond)
+        e.then_expr = ct_lower(then_expr)
+        e.else_expr = ct_lower(else_expr)
+        e
+      else e
+      end
+    end
+
+    def ct_lower_fallback(f)
+      case f
+      in Block | Break | Continue then f
+      in Return[value:]
+        f.value = ct_lower(value)
+        f
+      else ct_lower(f)
+      end
+    end
+
+    # ct_lower on the expressions of a statement (not its blocks).
+    def ct_lower_stmt(stmt)
+      case stmt
+      in VarDecl[value:] then stmt.value = ct_lower(value)
+      in Assign[value:, target:]
+        stmt.value = ct_lower(value)
+        stmt.target = ct_lower(target)
+      in If[cond:, else_body:]
+        stmt.cond = ct_lower(cond)
+        ct_lower_stmt(else_body) if else_body.is_a?(If)
+      in While[cond:] then stmt.cond = ct_lower(cond)
+      in For[iter:] then stmt.iter = ct_lower(iter)
+      in Switch[subject:, arms:]
+        stmt.subject = ct_lower(subject)
+        arms.each { |a| a.values&.each { |v| (0...v.length).each { |i| v[i] = ct_lower(v[i]) } } }
+      in Select[arms:]
+        arms.each do |a|
+          a.chan = ct_lower(a.chan)
+          a.call = ct_lower(a.call)
+          a.value = ct_lower(a.value)
+        end
+      in Return[value:] then stmt.value = ct_lower(value)
+      in ExprStmt[expr:] then stmt.expr = ct_lower(expr)
+      in Defer[expr:] then stmt.expr = ct_lower(expr)
+      else nil
+      end
+    end
+
+    def ct_noop(line, col)
+      If.new(BoolLit.new(true, line, col), Block.new([]), nil, line, col)
+    end
+
+    # Before stmts[i] is checked: reduce it, and replace a const holding a
+    # value known only when compiling, an inline for and a switch on
+    # @typeInfo(T) with what they stand for.
+    def ct_prepare(stmts, i)
+      stmt = stmts[i]
+      ct_lower_stmt(stmt)
+      case stmt
+      in VarDecl[name:, mutable:, value: CtVal => v, line:, col:]
+        return if v.val[0] == :error
+        if mutable
+          err("E161", "'#{name}' holds a value known only when compiling (#{ct_what(v.val)}); declare it with const", line, col)
+          stmts[i] = ct_noop(line, col)
+          return
+        end
+        @ct_hits = 0
+        ((i + 1)...stmts.length).each { |j| ct_subst_stmt(stmts[j], name, v.val) }
+        err("E110", "local variable '#{name}' is never used", line, col) if @ct_hits.zero? && name != "_"
+        stmts[i] = ct_noop(line, col)
+      in For[iter:, var:, index_var:, body:, line:, col:, inline: true]
+        unless iter.is_a?(CtVal) && iter.val[0] == :fields
+          unless iter.is_a?(CtVal) && iter.val[0] == :error
+            check_expr(iter) unless iter.is_a?(CtVal)
+            err("E161", "inline for walks a list known when compiling, such as info.fields of @typeInfo(T)#{iter.is_a?(CtVal) ? ", not #{ct_what(iter.val)}" : ''}", iter.line, iter.col)
+          end
+          stmts[i] = ct_noop(line, col)
+          return
+        end
+        jump = ct_jump(body)
+        unless jump.nil?
+          err("E161", "#{jump.is_a?(Break) ? 'break' : 'continue'} cannot leave an inline for, which is unrolled when compiling", jump.line, jump.col)
+          stmts[i] = ct_noop(line, col)
+          return
+        end
+        t = iter.val[1]
+        copies = (0...ct_fields(t).length).map do |k|
+          copy = Egg.deep_copy(body)
+          @ct_hits = 0
+          ct_subst_block(copy, var, [:field, t, k]) unless var == "_"
+          ct_subst_block(copy, index_var, [:int, k]) unless index_var.nil? || index_var == "_"
+          If.new(BoolLit.new(true, line, col), copy, nil, line, col)
+        end
+        stmts[i] = If.new(BoolLit.new(true, line, col), Block.new(copies), nil, line, col)
+      in Switch[subject: CtVal => v, arms:, line:, col:]
+        stmts[i] = ct_noop(line, col)
+        return if v.val[0] == :error
+        unless v.val[0] == :info
+          err("E161", "a switch on a value known only when compiling takes @typeInfo(T), found #{ct_what(v.val)}", v.line, v.col)
+          return
+        end
+        tag = ct_tag(v.val[1])
+        chosen = nil
+        arms.each do |a|
+          next if a.names.nil?
+          bad = a.names.find { |n| !CT_TAGS.key?(n) }
+          err("E122", "@typeInfo has no member .#{bad} (it has #{CT_TAGS.keys.map { |k| ".#{k}" }.join(', ')})", a.line, a.col) unless bad.nil?
+          chosen ||= a if a.names.include?(tag)
+        end
+        chosen ||= arms.find { |a| a.names.nil? }
+        arms.each { |a| @ct_arms[[@mod.prefix || "", a.line]] ||= !chosen.nil? && a.line == chosen.line && a.col == chosen.col }
+        if chosen.nil?
+          err("E127", "this switch on @typeInfo(#{v.val[1]}) has no arm for .#{tag}; add one, or else", line, col)
+          return
+        end
+        unless chosen.capture.nil? || chosen.capture == "_"
+          if CT_TAGS[tag].empty?
+            err("E127", "the .#{tag} member of @typeInfo has no payload to capture", chosen.line, chosen.col)
+          else
+            ct_subst_block(chosen.body, chosen.capture, [:payload, v.val[1]])
+          end
+        end
+        # The chosen arm's code is on its own line, as an arm of a switch is.
+        arm = If.new(BoolLit.new(true, chosen.line, chosen.col), chosen.body, nil, chosen.line, chosen.col)
+        stmts[i] = If.new(BoolLit.new(true, line, col), Block.new([arm]), nil, line, col)
+      else nil
+      end
+    end
+
+    def ct_what(val)
+      case val[0]
+      when :info then "@typeInfo(#{val[1]})"
+      when :payload then "a member of @typeInfo(#{val[1]})"
+      when :fields then "the fields of #{val[1]}"
+      else "a field of #{val[1]}"
+      end
+    end
+
+    # A break or continue that would leave the block's loop (not one of a
+    # loop inside it), or nil.
+    def ct_jump(block)
+      block.stmts.each do |s|
+        j = case s
+            in Break | Continue then s
+            in If[then_body:, else_body:]
+              ct_jump(then_body) || (else_body.is_a?(Block) ? ct_jump(else_body) : else_body.is_a?(If) ? ct_jump(Block.new([else_body])) : nil)
+            in Switch[arms:] then ct_jump_arms(arms)
+            in Select[arms:] then ct_jump_arms(arms)
+            else nil
+            end
+        return j unless j.nil?
+      end
+      nil
+    end
+
+    def ct_jump_arms(arms)
+      arms.each do |a|
+        j = ct_jump(a.body)
+        return j unless j.nil?
+      end
+      nil
+    end
+
+    # Puts the value val in place of the variable `name` everywhere in the
+    # code (val: a CtVal's, or [:int, n] for an index).
+    def ct_subst_block(block, name, val)
+      block.stmts.each { |s| ct_subst_stmt(s, name, val) }
+    end
+
+    def ct_subst_stmt(stmt, name, val)
+      case stmt
+      in VarDecl[value:] then stmt.value = ct_subst(value, name, val)
+      in Assign[value:, target:]
+        stmt.value = ct_subst(value, name, val)
+        stmt.target = ct_subst(target, name, val)
+      in If[cond:, then_body:, else_body:]
+        stmt.cond = ct_subst(cond, name, val)
+        ct_subst_block(then_body, name, val)
+        case else_body
+        in Block then ct_subst_block(else_body, name, val)
+        in If then ct_subst_stmt(else_body, name, val)
+        else nil
+        end
+      in While[cond:, body:]
+        stmt.cond = ct_subst(cond, name, val)
+        ct_subst_block(body, name, val)
+      in For[iter:, body:]
+        stmt.iter = ct_subst(iter, name, val)
+        ct_subst_block(body, name, val)
+      in Switch[subject:, arms:]
+        stmt.subject = ct_subst(subject, name, val)
+        arms.each do |a|
+          a.values&.each { |v| (0...v.length).each { |i| v[i] = ct_subst(v[i], name, val) } }
+          ct_subst_block(a.body, name, val)
+        end
+      in Select[arms:]
+        arms.each do |a|
+          a.chan = ct_subst(a.chan, name, val)
+          a.call = ct_subst(a.call, name, val)
+          a.value = ct_subst(a.value, name, val)
+          ct_subst_block(a.body, name, val)
+        end
+      in Return[value:] then stmt.value = ct_subst(value, name, val)
+      in ExprStmt[expr:] then stmt.expr = ct_subst(expr, name, val)
+      in Defer[expr:] then stmt.expr = ct_subst(expr, name, val)
+      else nil
+      end
+    end
+
+    def ct_subst(e, name, val)
+      case e
+      in nil then nil
+      in Var[name: n, line:, col:]
+        return e unless n == name
+        @ct_hits += 1
+        val[0] == :int ? IntLit.new(val[1], line, col) : CtVal.new(val, line, col)
+      in Unary[operand:]
+        e.operand = ct_subst(operand, name, val)
+        e
+      in Binary[lhs:, rhs:]
+        e.lhs = ct_subst(lhs, name, val)
+        e.rhs = ct_subst(rhs, name, val)
+        e
+      in Call | Builtin
+        (0...e.args.length).each { |i| e.args[i] = ct_subst(e.args[i], name, val) }
+        e
+      in MethodCall[obj:, args:]
+        e.obj = ct_subst(obj, name, val)
+        (0...args.length).each { |i| args[i] = ct_subst(args[i], name, val) }
+        e
+      in Field[obj:]
+        e.obj = ct_subst(obj, name, val)
+        e
+      in Index[obj:, index:]
+        e.obj = ct_subst(obj, name, val)
+        e.index = ct_subst(index, name, val)
+        e
+      in SliceExpr[obj:, lo:, hi:]
+        e.obj = ct_subst(obj, name, val)
+        e.lo = ct_subst(lo, name, val)
+        e.hi = ct_subst(hi, name, val)
+        e
+      in StructLit[fields:]
+        fields.each { |f| f[1] = ct_subst(f[1], name, val) }
+        e
+      in ArrayLit[items:]
+        (0...items.length).each { |i| items[i] = ct_subst(items[i], name, val) }
+        e
+      in AddrOf | Deref | Try | ComptimeExpr
+        e.expr = ct_subst(e.expr, name, val)
+        e
+      in Catch | Orelse
+        e.expr = ct_subst(e.expr, name, val)
+        fallback = e.fallback
+        e.fallback = case fallback
+                     in Block
+                       ct_subst_block(fallback, name, val)
+                       fallback
+                     in Return[value:]
+                       fallback.value = ct_subst(value, name, val)
+                       fallback
+                     in Break | Continue then fallback
+                     else ct_subst(fallback, name, val)
+                     end
+        e
+      in IfExpr[cond:, then_expr:, else_expr:]
+        e.cond = ct_subst(cond, name, val)
+        e.then_expr = ct_subst(then_expr, name, val)
+        e.else_expr = ct_subst(else_expr, name, val)
+        e
+      in FnLit[body:]
+        ct_subst_block(body, name, val)
+        e
+      else e
+      end
+    end
+
     # `if (K == str) {...} else if (...) {...} else {...}` whose conditions
     # compare types is decided at compile time: the If becomes
     # `if (true) { chosen branch }` (an empty block when none is chosen),
@@ -4898,6 +5354,10 @@ module Egg
     # K != i64, joined by and / or / !), nil for anything else.
     def comptime_cond(e)
       case e
+      # @typeInfo(T) == .struct: which member the union is.
+      in Binary[op: ("==" | "!=") => op, lhs: CtVal[val: [:info, t]], rhs: EnumLit[name:]]
+        return nil unless CT_TAGS.key?(name)
+        op == "==" ? ct_tag(t) == name : ct_tag(t) != name
       in Binary[op: ("==" | "!=") => op, lhs:, rhs:]
         l = comptime_type(lhs)
         r = l.nil? ? nil : comptime_type(rhs)
@@ -4967,7 +5427,9 @@ module Egg
       end
       # ?T, *T, []T written in place (V == ?i64) resolve like a name.
       name = case e
-             in TypeExpr[type:] then type
+             in TypeExpr[type:, info:]
+               return type if !info.nil? && info[:canon]
+               type
              in Var[name:] then name
              in Field[obj: Var[name: m], name:] then "#{m}.#{name}"
              else return nil
@@ -5441,6 +5903,15 @@ module Egg
       when "typeName"
         e.info[:type] = type_arg(a)
         "str"
+      when "typeInfo"
+        # Reached only when T is not a type (a type gives a CtVal first).
+        type_arg(a)
+        "error"
+      when "field"
+        # Reached only when the name is not known when compiling.
+        check_expr(a)
+        err("E103", "@field needs the field name as a string known when compiling: a literal, or f.name of a field from @typeInfo", args[1].line, args[1].col)
+        "error"
       when "hasDecl", "hasField"
         # Reached only when the if around it is not decided at compile
         # time; say what is wrong with it.
