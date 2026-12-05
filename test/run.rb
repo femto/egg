@@ -173,6 +173,8 @@ end
 def unemitted_lines(skipped, src)
   lines = src.lines
   skipped.select { |mod, _| mod.nil? || mod.empty? }.flat_map do |_, line|
+    # An arm on one line (`.void => {}`) is only that line.
+    next [line] if lines[line - 1].count("{") == lines[line - 1].count("}")
     indent = lines[line - 1][/\A\s*/]
     close = (line...lines.length).find { |j| lines[j].match?(/\A#{indent}\}\s*\z/) }
     (line..((close || line - 1) + 1)).to_a

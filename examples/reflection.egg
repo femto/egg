@@ -1,7 +1,7 @@
 // Reflection: a JSON writer for any struct, from @typeInfo(T), inline for
-// and @field, with a type's own fields, enums, optionals, arrays and an
-// owned Buf(u8) field (borrowed, as v.notes would be).
-// expect: {"name":"Ada","age":36,"score":9.5,"color":"green","nick":null,"inner":{"ok":true,"tags":[1,2]},"notes":"hi"}
+// and @field, with a type's own fields, enums, optionals, arrays, escaped
+// text and an owned Buf(u8) field (borrowed, as v.notes would be).
+// expect: {"name":"Ada","age":36,"score":9.5,"color":"green","nick":null,"inner":{"ok":true,"tags":[1,2]},"notes":"say \"hi\"\u000a"}
 // expect: 7
 // expect: bits=8 signed=false
 uses io, alloc
@@ -35,15 +35,11 @@ fn write(comptime T: type, a: Allocator, inout out: Buf(u8), v: T) void {
             a.append_str(&out, if (v) "true" else "false")
         }
         .str => {
-            a.append_str(&out, "\"")
-            a.append_str(&out, v)
-            a.append_str(&out, "\"")
+            quote(a, &out, v)
         }
         .buf => |info| {
             if (info.child == u8) {
-                a.append_str(&out, "\"")
-                a.append_str(&out, v)
-                a.append_str(&out, "\"")
+                quote(a, &out, v)
             } else {
                 @compileError("only Buf(u8)")
             }
@@ -68,9 +64,7 @@ fn write(comptime T: type, a: Allocator, inout out: Buf(u8), v: T) void {
         .enum => |info| {
             inline for (info.fields) |f| {
                 if (v == @field(T, f.name)) {
-                    a.append_str(&out, "\"")
-                    a.append_str(&out, f.name)
-                    a.append_str(&out, "\"")
+                    quote(a, &out, f.name)
                 }
             }
         }
@@ -80,9 +74,8 @@ fn write(comptime T: type, a: Allocator, inout out: Buf(u8), v: T) void {
                 if (i > 0) {
                     a.append_str(&out, ",")
                 }
-                a.append_str(&out, "\"")
-                a.append_str(&out, f.name)
-                a.append_str(&out, "\":")
+                quote(a, &out, f.name)
+                a.append_str(&out, ":")
                 write(f.type, a, &out, @field(v, f.name))
             }
             a.append_str(&out, "}")
@@ -93,9 +86,28 @@ fn write(comptime T: type, a: Allocator, inout out: Buf(u8), v: T) void {
     }
 }
 
+// s as a JSON string: quotes, backslashes and control bytes escaped.
+fn quote(a: Allocator, inout out: Buf(u8), s: []u8) void {
+    const hex = "0123456789abcdef"
+    a.push(&out, '"')
+    for (s) |c| {
+        if (c == '"' or c == '\\') {
+            a.push(&out, '\\')
+            a.push(&out, c)
+        } else if (c < 0x20) {
+            a.append_str(&out, "\\u00")
+            a.push(&out, hex[@as(i64, c >> 4)])
+            a.push(&out, hex[@as(i64, c & 15)])
+        } else {
+            a.push(&out, c)
+        }
+    }
+    a.push(&out, '"')
+}
+
 fn main(io: Io, a: Allocator) void {
     var notes: Buf(u8) = .empty
-    a.append_str(&notes, "hi")
+    a.append_str(&notes, "say \"hi\"\n")
     const p = Person{ .name = "Ada", .age = 36, .score = 9.5, .color = .green, .nick = null, .inner = Inner{ .ok = true, .tags = [2]i64{ 1, 2 } }, .notes = notes }
     defer a.free(p)
     var out: Buf(u8) = .empty
@@ -122,6 +134,7 @@ fn count(comptime T: type) i64 {
 fn describe(comptime T: type) str {
     if (@typeInfo(T) == .int) {
         switch (@typeInfo(T)) {
+            .void => {}
             .int => |i| {
                 if (i.bits == 8 and !i.signed) {
                     return "bits=8 signed=false"

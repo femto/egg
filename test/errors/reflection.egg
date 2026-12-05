@@ -1,16 +1,17 @@
-// error: E161 @21
-// error: E110 @22
-// error: E161 @23
-// error: E161 @25
-// error: E122 @29
-// error: E122 @32
-// error: E103 @33
-// error: E161 @37
-// error: E122 @39
-// error: E127 @43
+// error: E161 @22
+// error: E110 @23
+// error: E161 @24
+// error: E161 @26
+// error: E122 @30
+// error: E122 @33
+// error: E103 @34
+// error: E161 @38
+// error: E122 @40
+// error: E161 @41
 // error: E127 @47
-// error: E125 @50
-// error: E122 @51
+// error: E127 @51
+// error: E125 @54
+// error: E122 @55
 uses io
 
 const P = struct {
@@ -37,6 +38,9 @@ fn bad(comptime T: type, io: Io, v: T, n: str) void {
                 break
             }
             io.print(s.bits)
+            inline for (s) |g| {
+                io.print(g)
+            }
         }
         else => {}
     }

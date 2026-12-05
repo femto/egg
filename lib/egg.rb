@@ -18,8 +18,9 @@ module Egg
   # libraries the program's files name with `link`, each once, to pass
   # to the C compiler as -l<name>.
   # skipped: [module, line] of each function checked but not emitted as C,
-  # since nothing reaches it from main (the debug build's #line check
-  # leaves those out)
+  # since nothing reaches it from main, and of each arm of a switch on
+  # @typeInfo(T) that no T chose (the debug build's #line check leaves
+  # those out)
   CompileResult = Struct.new(:c_source, :diagnostics, :links, :skipped)
 
   # Result of checking: the checker (for codegen and tools), the capability

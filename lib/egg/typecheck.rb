@@ -5111,9 +5111,9 @@ module Egg
         stmts[i] = ct_noop(line, col)
       in For[iter:, var:, index_var:, body:, line:, col:, inline: true]
         unless iter.is_a?(CtVal) && iter.val[0] == :fields
-          unless iter.is_a?(CtVal)
-            check_expr(iter)
-            err("E161", "inline for walks a list known when compiling, such as info.fields of @typeInfo(T)", iter.line, iter.col)
+          unless iter.is_a?(CtVal) && iter.val[0] == :error
+            check_expr(iter) unless iter.is_a?(CtVal)
+            err("E161", "inline for walks a list known when compiling, such as info.fields of @typeInfo(T)#{iter.is_a?(CtVal) ? ", not #{ct_what(iter.val)}" : ''}", iter.line, iter.col)
           end
           stmts[i] = ct_noop(line, col)
           return

@@ -806,7 +806,7 @@ module Egg
             e = Deref.new(e, dot.line, dot.col)
             next
           end
-          name = expect(:ident, "field or method name")
+          name = expect_name("field or method name")
           if op?("(")
             e = MethodCall.new(e, name.text, parse_args, name.line, name.col)
           else
@@ -1005,7 +1005,7 @@ module Egg
       skip_nl
       until op?("}")
         expect_op(".")
-        name = expect(:ident, "field name")
+        name = expect_name("field name")
         expect_op("=")
         skip_nl
         fields << [name.text, parse_expr, name.line, name.col]
