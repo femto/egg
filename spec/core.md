@@ -3452,14 +3452,14 @@ fn main(io: Io) void {
 ```
 
 A function a type declares is a value too, written with the type's name:
-`Parser.next_token`, `Box(i64).get`. Its type is the function's as
+`Parser.at_two`, `Box(i64).get`. Its type is the function's as
 declared, so a method's `self` is its first parameter, with its mode:
-`fn next_token(inout self: Parser) bool` gives a `fn(inout Parser) bool`,
-and `p.next_token()` is `Parser.next_token(&p)` written as a method call.
+`fn at_two(inout self: Parser) bool` gives a `fn(inout Parser) bool`,
+and `p.at_two()` is `Parser.at_two(&p)` written as a method call.
 A function without `self` (`Point.origin`) is one like any other. As with
 Zig's `T.f` and Rust's `T::f`, nothing is bound: the value takes the
-receiver as an argument, so `p.next_token` without a call is not a value
-(write a closure, `fn() bool { return p.next_token() }`). A member of an
+receiver as an argument, so `p.at_two` without a call is not a value
+(write a closure, `fn() bool { return p.at_two() }`). A member of an
 enum or union is its member, not a function of that name.
 
 ```egg
