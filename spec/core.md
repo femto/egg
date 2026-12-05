@@ -1323,6 +1323,66 @@ fn main(io: Io) void {
 }
 ```
 
+**Slices of slices.** A parameter may be a slice of slices, such as
+`[][]u8`: a list of texts, or of other views, that the call only reads
+(Go's `...string`). The caller makes it where it calls, from an array
+literal of slices sliced at once, `join(a, [_][]u8{ dir, name }[0..])`, and
+the call borrows every element, as if each were an argument of its own.
+Nothing else may hold one (E116): not an array type, a local, a field, a
+result or an `inout` parameter. In the function, `ps[i]` and the variable
+of `for (ps) |p|` are slices that view what the caller's elements do (so a
+result may be one of them), and `ps[lo..hi]` passes part of the list on.
+
+```egg
+// expect: usr/lib/x
+// expect: lib/x
+// expect: 3
+uses alloc, io
+
+fn join(a: Allocator, parts: [][]u8) Buf(u8) {
+    var out: Buf(u8) = .empty
+    for (parts) |p| {
+        if (@len(out) > 0) {
+            a.push(&out, '/')
+        }
+        a.append_str(&out, p)
+    }
+    return out
+}
+
+fn last(parts: [][]u8) []u8 {
+    return parts[@len(parts) - 1]
+}
+
+fn main(io: Io, a: Allocator) void {
+    const name = a.concat("x", "")
+    defer a.free(name)
+    const path = join(a, [_][]u8{ "usr", "lib", name }[0..])
+    defer a.free(path)
+    io.print(path)
+    const rest = join(a, [_][]u8{ "lib", last([_][]u8{ "y", name }[0..]) }[0..])
+    defer a.free(rest)
+    io.print(rest)
+    io.print(@len(last([_][]u8{ path[0..3] }[0..])))
+}
+```
+
+```egg
+// error: E149
+uses alloc, io
+
+fn first(parts: [][]u8) []u8 {
+    return parts[0]
+}
+
+fn main(io: Io, a: Allocator) void {
+    const name = a.concat("x", "")
+    const f = first([_][]u8{ name }[0..])
+    a.free(name)                // f views name
+    io.print(f)
+}
+```
+
 **Slices as results.** A function may return `[]T`, `?[]T`, `![]T` or
 `!?[]T`: a view into what one of its plain (read-only) parameters points
 to, a string literal, or `null`. Its **signature** says which parameters

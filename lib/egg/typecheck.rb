@@ -817,6 +817,11 @@ module Egg
           elsif owned_err?(t)
             err("E133", "a parameter cannot be a #{t}; unwrap it with #{unwrap_how(t)} and pass the #{@types[t].inner}", p.line, p.col)
             t = "error"
+          elsif p.mode == "inout" && t.start_with?("[][]")
+            # Its elements view what the caller's do: writing one could
+            # leave a view of something that ends first.
+            err("E116", "a slice of slices is read-only: '#{p.name}' cannot be inout", p.line, p.col)
+            t = "error"
           elsif p.mode == "sink" && t != "error" && !owned?(t) && @types[t]&.kind != :fn && (sig.tenv.nil? || sig.tenv.empty?)
             # A sink function parameter may be kept: it takes only a named
             # function, never a closure.
@@ -828,6 +833,8 @@ module Egg
         r = resolve_type(f.ret, f.line, f.col)
         if !slice_in(r).nil? && !f.ext.nil?
           err("E116", "an extern fn cannot return a slice; return a pointer and make the slice with @sliceFromPtr", f.line, f.col)
+        elsif slice_in(r)&.start_with?("[][]")
+          err("E116", "a function cannot return a slice of slices (#{r}); one is only made at a call, for a parameter", f.line, f.col)
         elsif r == "type"
           err("E120", "only a type function (`fn Name(comptime T: type) type`) returns 'type'", f.line, f.col)
         end
@@ -1129,7 +1136,9 @@ module Egg
       when SliceType
         elem = resolve_type(t.elem, line, col)
         return "error" if elem == "error"
-        return value_type_error(elem, "a slice element", line, col) unless storable?(elem)
+        # A slice of slices ([][]u8) is second-class like any slice: a
+        # parameter, made at a call from an array literal of slices.
+        return value_type_error(elem, "a slice element", line, col) unless storable?(elem) || elem.start_with?("[]")
         return owned_place_error(elem, "a slice element", line, col) if owned_err?(elem)
         canon = "[]#{elem}"
         info = register(canon, :slice, line, col)
@@ -2144,8 +2153,8 @@ module Egg
         elsif ty == "type"
           err("E125", "'#{name}' would hold a type; types exist only at compile time", line, col)
           ty = "error"
-        elsif !slice_in(ty).nil? && (mutable || !(local_view?(value, vt) || (!slice_in(vt).nil? && view_sources(value).is_a?(Array))))
-          why = mutable ? "a local slice is a const" : "a local slice views a variable"
+        elsif !slice_in(ty).nil? && (mutable || lit_slice?(value) || !(local_view?(value, vt) || (!slice_in(vt).nil? && view_sources(value).is_a?(Array))))
+          why = mutable ? "a local slice is a const" : lit_slice?(value) ? "a slice of an array literal is only an argument" : "a local slice views a variable"
           err("E116", "'#{name}' cannot hold this slice (#{why}): `const #{name} = x[lo..hi]`, or the result of a call that lends one", line, col)
           ty = "error"
         elsif owned_err?(ty)
@@ -4224,6 +4233,9 @@ module Egg
     end
 
     def check_slice(e, obj, lo, hi, line, col)
+      # [_][]u8{ x, y }[0..], where a slice may go: an array of slices
+      # made only to be sliced, so a call borrows each one.
+      @slice_array_ok = @slice_ok && obj.is_a?(ArrayLit)
       t = check_expr(obj)
       check_borrowed(obj, t)
       expect_type("i64", check_expr(lo), lo)
@@ -4355,6 +4367,16 @@ module Egg
         return "'#{name}' is not a variable" if info.nil?
         return info.sources unless info.sources.nil?
         place_sources(e, ret)
+      in SliceExpr[obj: ArrayLit => lit]
+        # [_][]u8{ x, y }[0..] views what its slices do.
+        lit.items.reduce([]) do |out, i|
+          s = view_sources(i, ret)
+          break s if s.is_a?(String)
+          out | s
+        end
+      in Index[obj:] if !slice_in(e.ty || "").nil?
+        # An element of a slice of slices views what the slice does.
+        view_sources(obj, ret)
       in SliceExpr[obj:]
         return [] if pointer_slice?(e)
         t = obj.ty
@@ -4484,7 +4506,18 @@ module Egg
     def local_view?(value, vt)
       return vt.start_with?("[]") if value.is_a?(Var)
       return true if pointer_slice?(value)
+      return viewable?(value.obj) if value.is_a?(Index) && vt.start_with?("[]")
       value.is_a?(SliceExpr) && viewable?(value.obj)
+    end
+
+    # [_][]u8{ x, y }[0..], or an if choosing one: a slice of an array
+    # made for a call, which a local cannot keep.
+    def lit_slice?(e)
+      case e
+      in SliceExpr[obj: ArrayLit] then true
+      in IfExpr[then_expr:, else_expr:] then lit_slice?(then_expr) || lit_slice?(else_expr)
+      else false
+      end
     end
 
     def viewable?(e)
@@ -5081,8 +5114,11 @@ module Egg
     end
 
     def check_array_lit(type, items, _expected, line, col)
+      slices_ok = @slice_array_ok
+      @slice_array_ok = false
       elem = resolve_type(type.elem, line, col)
       return check_all_error(items) if elem == "error"
+      return check_slice_array_lit(type, elem, items, line, col) if slices_ok && elem.start_with?("[]")
       return check_all_error(items) if value_type_error_if(elem, line, col)
       return check_all_error(items) if resource_elem_error(elem, "an array element", line, col)
       # An owned element is moved in, as into a struct literal; an owned
@@ -5101,6 +5137,28 @@ module Egg
       end
       items.each do |i|
         it = check_expr(i, elem)
+        expect_type(elem, it, i)
+      end
+      canon = "[#{len}]#{elem}"
+      info = register(canon, :array, line, col)
+      info.elem = elem
+      info.len = len
+      canon
+    end
+
+    # An array literal of slices, sliced where it is made: each element is
+    # checked as a slice argument.
+    def check_slice_array_lit(type, elem, items, line, col)
+      len = type.len.nil? ? items.length : type.len
+      if len < 1
+        err("E124", "an array needs at least one element", line, col)
+        return "error"
+      end
+      if items.length != len
+        err("E124", "[#{len}]#{elem} literal needs #{len} element(s), found #{items.length}", line, col)
+      end
+      items.each do |i|
+        it = slice_expr?(i) ? check_slice_arg(i, elem) : check_expr(i, elem)
         expect_type(elem, it, i)
       end
       canon = "[#{len}]#{elem}"
