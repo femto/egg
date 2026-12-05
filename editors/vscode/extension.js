@@ -116,13 +116,23 @@ function eggcCommand() {
   return ruby ? [ruby, eggc] : null;
 }
 
-const shellQuote = (s) =>
-  isWin ? '"' + s.replace(/"/g, '\\"') + '"' : "'" + s.replace(/'/g, "'\\''") + "'";
+function formatCommand(cmd) {
+  if (isWin) {
+    const shell = path.basename(vscode.env.shell || "");
+    if (!shell || /powershell|pwsh/i.test(shell)) {
+      return "& " + cmd.map((s) => "'" + s.replace(/'/g, "''") + "'").join(" ");
+    }
+    if (/cmd(\.exe)?$/i.test(shell)) {
+      return cmd.map((s) => '"' + s.replace(/"/g, '\\"') + '"').join(" ");
+    }
+  }
+  return cmd.map((s) => "'" + s.replace(/'/g, "'\\''") + "'").join(" ");
+}
 
 function serverOptions(cmd) {
   const args = cmd.slice(1).concat(["lsp"]);
   if (isWin && /\.(cmd|bat)$/i.test(cmd[0])) {
-    const command = /\s/.test(cmd[0]) ? `"${cmd[0]}"` : cmd[0];
+    const command = /^".*"$/.test(cmd[0]) ? cmd[0] : `"${cmd[0]}"`;
     return { command, args, options: { shell: true } };
   }
   return { command: cmd[0], args };
@@ -132,7 +142,7 @@ function activate(context) {
   const cmd = eggcCommand();
   // Lets tasks.json run the same eggc: ${command:egg.eggc} build ...
   context.subscriptions.push(
-    vscode.commands.registerCommand("egg.eggc", () => (cmd || ["bin/eggc"]).map(shellQuote).join(" "))
+    vscode.commands.registerCommand("egg.eggc", () => formatCommand(cmd || ["bin/eggc"]))
   );
   if (!cmd) {
     vscode.window.showErrorMessage(
