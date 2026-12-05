@@ -846,11 +846,21 @@ module Egg
     # compiling for a comptime value parameter (Vec(3), Named("id"),
     # Grid(.wide)); a plain name may be either, which the checker decides.
     def parse_type_arg
-      if at?(:int) || at?(:string) || kw?("true") || kw?("false") || op?("-") || op?(".")
+      if at?(:int) || at?(:string) || kw?("true") || kw?("false") || op?("-") || op?(".") || op?("(") || value_arg_name?
         parse_expr
       else
         parse_type
       end
+    end
+
+    # A name, or m.NAME, with arithmetic after it: Vec(SIZE * 2) (a plain
+    # name stays a type argument, Vec(SIZE) is decided by the checker).
+    def value_arg_name?
+      return false unless at?(:ident)
+      i = @pos + 1
+      i += 2 if @tokens[i]&.kind == :op && @tokens[i].text == "." && @tokens[i + 1]&.kind == :ident
+      t = @tokens[i]
+      !t.nil? && t.kind == :op && %w[+ - * / % << >> & | ^].include?(t.text)
     end
 
     # Struct literal syntax needs a capitalised type name (Point{ ... },

@@ -30,6 +30,7 @@
 // expect: 37
 // expect: 7
 // expect: -1
+// expect: 8
 uses io
 
 const Mode = enum { fast, safe }
@@ -117,6 +118,12 @@ fn main(io: Io) void {
     const buf: [SIZE * 2]u8 = @splat(1)
     io.print(@len(buf))
     fields(io)
+    io.print(width(Vec(8){ .data = @splat(0.0) }))
+}
+
+// A type function's argument with arithmetic in a written type.
+fn width(v: Vec(SIZE * 2)) i64 {
+    return @len(v.data)
 }
 
 const User = struct {

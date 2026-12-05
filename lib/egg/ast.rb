@@ -144,11 +144,14 @@ module Egg
     end
   end
 
-  # An array length written as a name or arithmetic ([N]u8), as text.
+  # An array length written as a name or arithmetic ([N * 2]u8), as text.
   def self.len_src(e)
     case e
     when Var then e.name
     when IntLit then e.value.to_s
+    when Field then "#{len_src(e.obj)}.#{e.name}"
+    when Unary then "#{e.op}#{len_src(e.operand)}"
+    when Binary then "#{len_src(e.lhs)} #{e.op} #{len_src(e.rhs)}"
     else "..."
     end
   end
