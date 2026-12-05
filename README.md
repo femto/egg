@@ -138,7 +138,14 @@ Code blocks here are highlighted as Zig, because GitHub does not know Egg yet.
 `bin/eggc` is a Ruby script, so the above needs nothing built. It is written
 in the Ruby subset [Spinel](https://github.com/matz/spinel) compiles, so it
 (and `clutch`) can also be native binaries that start in a few milliseconds
-and need no Ruby. See [Native eggc](#native-eggc).
+and need no Ruby:
+
+```bash
+mkdir -p build/bin
+spinel bin/eggc -o build/bin/eggc
+```
+
+See [Native eggc](#native-eggc) for full release builds and verification.
 
 ## The compiler catches it
 
