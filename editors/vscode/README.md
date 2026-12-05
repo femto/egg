@@ -19,7 +19,7 @@ Language support for Egg (`.egg` files).
 
 From the packaged file:
 
-    code --install-extension egg-lang-0.0.5.vsix
+    code --install-extension egg-lang-0.0.6.vsix
 
 Build it from source with `npm install && npx @vscode/vsce package
 --no-dependencies` in this folder.

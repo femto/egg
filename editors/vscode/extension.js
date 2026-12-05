@@ -9,13 +9,23 @@ const { LanguageClient } = require("vscode-languageclient/node");
 
 let client;
 
+const isWin = process.platform === "win32";
+const exe = isWin ? ".exe" : "";
+
 const mtime = (file) => fs.statSync(file).mtimeMs;
+const isFile = (file) => {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+};
 
 // A Spinel-built build/bin/eggc, used only when it is newer than every
 // compiler source, so a stale build never answers for edited sources.
 function freshNative(root) {
-  const native = path.join(root, "build", "bin", "eggc");
-  if (!fs.existsSync(native)) return null;
+  const native = path.join(root, "build", "bin", "eggc" + exe);
+  if (!isFile(native)) return null;
   const libDir = path.join(root, "lib", "egg");
   const sources = [path.join(root, "bin", "eggc"), path.join(root, "lib", "egg.rb")].concat(
     fs.readdirSync(libDir).map((f) => path.join(libDir, f))
@@ -25,7 +35,7 @@ function freshNative(root) {
 }
 
 // The egg.serverPath setting, else (in an open egg checkout) a fresh
-// native build/bin/eggc or bin/eggc, else eggc on PATH.
+// native build/bin/eggc or bin/eggc, else eggc on PATH (or ~/.egg/bin).
 function serverPath() {
   const configured = vscode.workspace.getConfiguration("egg").get("serverPath");
   if (configured) return configured;
@@ -34,12 +44,20 @@ function serverPath() {
     const native = freshNative(root);
     if (native) return native;
     const candidate = path.join(root, "bin", "eggc");
-    if (fs.existsSync(candidate)) return candidate;
+    if (isFile(candidate)) return candidate;
   }
-  // Ruby is given the script's path, so look eggc up on PATH ourselves.
-  for (const dir of (process.env.PATH || "").split(path.delimiter)) {
-    const candidate = path.join(dir, "eggc");
-    if (dir && fs.existsSync(candidate)) return candidate;
+  // Ruby is given the script's path, and Windows install.ps1 puts eggc.cmd
+  // in %USERPROFILE%\.egg\bin (which CreateProcess cannot run without shell),
+  // so resolve eggc on PATH (and $EGG_HOME/bin) ourselves.
+  const eggBin = path.join(process.env.EGG_HOME || path.join(os.homedir(), ".egg"), "bin");
+  const dirs = (process.env.PATH || "").split(path.delimiter).concat([eggBin]);
+  const names = isWin ? ["eggc.exe", "eggc.cmd", "eggc.bat", "eggc"] : ["eggc"];
+  for (const dir of dirs) {
+    if (!dir) continue;
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (isFile(candidate)) return candidate;
+    }
   }
   return "eggc";
 }
@@ -98,7 +116,17 @@ function eggcCommand() {
   return ruby ? [ruby, eggc] : null;
 }
 
-const shellQuote = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
+const shellQuote = (s) =>
+  isWin ? '"' + s.replace(/"/g, '\\"') + '"' : "'" + s.replace(/'/g, "'\\''") + "'";
+
+function serverOptions(cmd) {
+  const args = cmd.slice(1).concat(["lsp"]);
+  if (isWin && /\.(cmd|bat)$/i.test(cmd[0])) {
+    const command = /\s/.test(cmd[0]) ? `"${cmd[0]}"` : cmd[0];
+    return { command, args, options: { shell: true } };
+  }
+  return { command: cmd[0], args };
+}
 
 function activate(context) {
   const cmd = eggcCommand();
@@ -115,7 +143,7 @@ function activate(context) {
   client = new LanguageClient(
     "egg",
     "Egg",
-    { command: cmd[0], args: cmd.slice(1).concat(["lsp"]) },
+    serverOptions(cmd),
     { documentSelector: [{ scheme: "file", language: "egg" }] }
   );
   client.start().catch((err) => {
