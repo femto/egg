@@ -56,6 +56,12 @@ module Egg
   # capture), the variables it views, through other slices
   # borrow: :shared for `const r = &place`, :mut for `inout r = &place`
   VarInfo = Struct.new(:type, :mutable, :used, :mutated, :line, :col, :param, :inout, :sink, :sources, :borrow)
+  # A comptime value parameter's value: type, an integer type, bool, str or
+  # an enum; val, an Integer (or the digits of a u64 above i64), true or
+  # false, the text, or the enum member's name. What is done with one is
+  # in one place (cv_show, cv_mangle, cv_literal, cv_value), so another
+  # kind of value adds a branch to each.
+  CompVal = Struct.new(:type, :val)
   # params: [[type, mode]] (comptime parameters removed); ret: type
   # direct: capability -> [line, col, what] for its first direct use
   # calls: [[Sig, line, col]] for every call in the body
@@ -254,6 +260,7 @@ module Egg
       @elem_checks = []    # E141 checks waiting for those to finish
       @externs = []        # Sigs of extern fns, every declaration, in order
       @ct_hits = 0         # names ct_subst replaced (a const from @typeInfo must be used)
+      @cv_types = {}       # canons of type function instances with comptime values (Vec(3))
       @ct_arms = {}        # [module, line] of each arm of a switch on @typeInfo -> chosen by some instance
       @extern_c = {}       # C name -> Sig, to catch clashing declarations
       @modules = program.modules || { "" => ModuleInfo.new("", nil, nil, program.uses || [], {}, [], [], program.allows || [], program.links || []) }
@@ -1033,7 +1040,9 @@ module Egg
         err("E106", "'#{m.name}' is defined more than once in #{owner}", m.line, m.col)
         return
       end
-      sig = new_sig(m.name, m, c_name("fn_#{owner}__#{m.name}"), tenv, this, owner)
+      # Methods of Vec(3) take its C name (ty_Vec__3 -> fn_Vec__3__len).
+      base = @cv_types.key?(owner) ? @types[owner].c_name.sub("ty_", "") : owner
+      sig = new_sig(m.name, m, c_name("fn_#{base}__#{m.name}"), tenv, this, owner)
       @sigs[key] = sig
       build_sig(sig)
       enqueue(sig) if eager
@@ -1121,7 +1130,9 @@ module Egg
           err("E108", "an array type needs a length; [_]T is only for array literals", line, col)
           return "error"
         end
-        if t.len < 1
+        len = array_len(t.len, line, col)
+        return "error" if len.nil?
+        if len < 1
           err("E124", "an array needs at least one element", line, col)
           return "error"
         end
@@ -1130,10 +1141,10 @@ module Egg
         return value_type_error(elem, "an array element", line, col) unless storable?(elem)
         return owned_place_error(elem, "an array element", line, col) if owned_err?(elem)
         return "error" if resource_elem_error(elem, "an array element", line, col)
-        canon = "[#{t.len}]#{elem}"
+        canon = "[#{len}]#{elem}"
         info = register(canon, :array, line, col)
         info.elem = elem
-        info.len = t.len
+        info.len = len
         canon
       when SliceType
         elem = resolve_type(t.elem, line, col)
@@ -1174,6 +1185,15 @@ module Egg
         end
         opt_type(inner)
       when GenericType
+        f = %w[Buf Sender Receiver TrySend Shared ConcurrentMap MapEntry MultiArrayList].include?(t.name) ? nil : @type_fns[qualify(t.name)]
+        unless f.nil?
+          args = type_fn_args(f, t.args, line, col, t.name)
+          return args.nil? ? "error" : instantiate_type_fn(qualify(t.name), args, line, col, t.name)
+        end
+        if (bad = t.args.find { |a| !type_node?(a) })
+          err("E108", "#{t.name}(...) takes types", bad.line, bad.col)
+          return "error"
+        end
         args = t.args.map { |a| resolve_type(a, line, col) }
         return "error" if args.include?("error")
         return buf_type(args, line, col) if t.name == "Buf"
@@ -1891,10 +1911,10 @@ module Egg
         err("E108", "'#{written}' is not a type function#{module_hint(written)}", line, col)
         return "error"
       end
-      canon = "#{name}(#{args.join(', ')})"
+      canon = "#{name}(#{args.map { |a| a.is_a?(CompVal) ? cv_show(a) : a }.join(', ')})"
       return canon if @types.key?(canon)
-      if f.params.length != args.length || f.params.any? { |p| p.mode != "comptime" || p.type != "type" }
-        err("E104", "'#{name}' takes #{f.params.length} type argument(s) but #{args.length} were given", line, col)
+      if f.params.length != args.length || f.params.any? { |p| p.mode != "comptime" }
+        err("E104", "'#{name}' takes #{f.params.length} comptime argument(s) but #{args.length} were given", line, col)
         return "error"
       end
       body = f.body.stmts
@@ -1904,8 +1924,19 @@ module Egg
       end
       st = Egg.deep_copy(body[0].value)
       tenv = {}
-      f.params.each_with_index { |p, i| tenv[p.name] = args[i] }
+      f.params.each_with_index do |p, i|
+        if args[i].is_a?(CompVal)
+          cv_subst_struct(st, p.name, args[i])
+        else
+          tenv[p.name] = args[i]
+        end
+      end
       info = register(canon, :struct, st.line, st.col)
+      # Vec(3) is ty_Vec__3, as an instance of a function is named.
+      if args.any? { |a| a.is_a?(CompVal) }
+        @cv_types[canon] = true
+        info.c_name = c_name("ty_#{name}__#{args.map { |a| a.is_a?(CompVal) ? cv_mangle(a) : a }.join('__')}")
+      end
       info.mod = f.mod || ""
       info.fn_line = f.line
       info.return_line = body[0].line
@@ -2839,7 +2870,8 @@ module Egg
     def infer(e, expected)
       case e
       in IntLit[value:, line:, col:]
-        t = num_target(expected)
+        # A comptime parameter's value has the parameter's type.
+        t = num_target(expected) || e.info[:ct_val]&.type
         float?(t) ? t : int_lit(value, t, line, col)
       in FloatLit[text:, line:, col:]
         t = num_target(expected)
@@ -2896,7 +2928,7 @@ module Egg
       in Unary[op:, operand:, line:, col:]
         if op == "-" && operand.is_a?(IntLit)
           # -128 as one literal, so it fits i8.
-          t = num_target(expected) || "i64"
+          t = num_target(expected) || e.info[:ct_val]&.type || "i64"
           if float?(t)
             operand.info = {}
             operand.ty = t
@@ -3009,7 +3041,7 @@ module Egg
       in ArrayLit[type:, items:, line:, col:]
         check_array_lit(type, items, expected, line, col)
       in EnumLit[name:, line:, col:]
-        target = value_target(expected)
+        target = value_target(expected) || e.info[:ct_val]&.type
         info = target.nil? ? nil : @types[target]
         if !info.nil? && info.kind == :union
           return union_tag_value(e, info, target, name, line, col)
@@ -3499,8 +3531,8 @@ module Egg
         return e.info[:type] == "error" ? "error" : "type"
       end
       if @type_fns.key?(name)
-        types = args.map { |a| type_arg(a) }
-        return "error" if types.include?("error")
+        types = type_fn_args(@type_fns[name], args, line, col, written)
+        return "error" if types.nil?
         e.info[:type] = instantiate_type_fn(name, types, line, col)
         return "type"
       end
@@ -3597,21 +3629,38 @@ module Egg
         return nil
       end
       tenv = {}
+      vals = {}  # value parameter -> CompVal
+      shown = []
+      mangled = []
       f.params.each_with_index do |p, i|
         next unless p.mode == "comptime"
-        if p.type != "type"
-          err("E125", "comptime parameter '#{p.name}' must have type 'type'", p.line, p.col)
-          return nil
+        if p.type == "type"
+          t = type_arg(args[i])
+          return nil if t == "error"
+          tenv[p.name] = t
+          shown << t
+          mangled << t
+        else
+          pt = value_param_type(f, p, tenv)
+          if pt.nil?
+            check_expr(args[i])
+            return nil
+          end
+          v = cv_value(args[i], pt, p.name)
+          return nil if v.nil?
+          vals[p.name] = v
+          shown << cv_show(v)
+          mangled << cv_mangle(v)
         end
-        t = type_arg(args[i])
-        return nil if t == "error"
-        tenv[p.name] = t
       end
-      key = "#{f.name}(#{tenv.values.join(', ')})"
+      key = "#{f.name}(#{shown.join(', ')})"
       sig = @sigs[key]
       return sig unless sig.nil?
       copy = Egg.deep_copy(f)
-      sig = new_sig(f.name, copy, c_name("fn_#{key}"), tenv, nil, nil)
+      vals.each { |n, v| cv_subst_func(copy, n, v) }
+      # repeat(3) is fn_repeat__3; max(i64) stays fn_max_i64.
+      base = vals.empty? ? "fn_#{key}" : "fn_#{f.name}__#{mangled.join('__')}"
+      sig = new_sig(f.name, copy, c_name(base), tenv, nil, nil)
       @sigs[key] = sig
       build_sig(sig)
       enqueue(sig)
@@ -4872,6 +4921,273 @@ module Egg
       end
     end
 
+    # ---- comptime value parameters ------------------------------------------
+    #
+    # `comptime n: i64` takes a value known when compiling; each value makes
+    # an instance of its own (repeat(3), Vec(3)), in which the value is put
+    # in place of the name as a literal (cv_subst_func), in code and in types
+    # ([N]u8), so the code after the checker sees only literals. The
+    # literal's info[:ct_val] keeps the value: a comptime if decides on it,
+    # and it may be passed on to another comptime parameter.
+
+    COMPARE_OPS = %w[== != < <= > >=].freeze
+
+    # The types a comptime value parameter may have.
+    def cv_param_type?(t)
+      INT_TYPES.include?(t) || t == "bool" || t == "str" || @types[t]&.kind == :enum
+    end
+
+    # The value as written in an instance's or a type's name: 3, true,
+    # "id", .age. Equal values show alike, so it also keys the instances.
+    def cv_show(v)
+      return "\"#{cv_escape(v.val)}\"" if v.type == "str"
+      return ".#{v.val}" if @types[v.type]&.kind == :enum
+      v.val.to_s
+    end
+
+    def cv_escape(s)
+      out = +""
+      s.each_char do |c|
+        out << case c
+               when "\\" then "\\\\"
+               when "\"" then "\\\""
+               when "\n" then "\\n"
+               when "\t" then "\\t"
+               else c.ord < 0x20 ? "\\u{#{c.ord.to_s(16)}}" : c
+               end
+      end
+      out
+    end
+
+    # The value in a C name: 3 (m3 for -3), true, age; text that is a short
+    # plain name as itself, any other as s_ and a hash of its bytes.
+    def cv_mangle(v)
+      return(v.val.match?(/\A[A-Za-z0-9_]{1,16}\z/) ? v.val : "s_#{cv_hash(v.val)}") if v.type == "str"
+      v.val.to_s.sub("-", "m")
+    end
+
+    # FNV-1a of the bytes, as 6 hex digits: the same in every run.
+    def cv_hash(s)
+      h = 2_166_136_261
+      s.each_byte { |b| h = ((h ^ b) * 16_777_619) & 0xffff_ffff }
+      h.to_s(16).rjust(8, "0")[0, 6]
+    end
+
+    # The value as a literal of its type (an integer one gets its type when
+    # nothing else gives it one).
+    def cv_literal(v, line, col)
+      lit = if v.type == "bool" then BoolLit.new(v.val, line, col)
+            elsif v.type == "str" then StrLit.new(v.val, line, col)
+            elsif INT_TYPES.include?(v.type) then int_literal(v.val, line, col)
+            else EnumLit.new(v.val, line, col)
+            end
+      lit.info = { ct_val: v }
+      lit
+    end
+
+    def cv_of(e)
+      return nil if e.nil? || e.is_a?(String) || e.is_a?(Integer) || e.info.nil?
+      e.info[:ct_val]
+    end
+
+    # The type of comptime value parameter p of f (in the types its type
+    # parameters were given), or nil after an error.
+    def value_param_type(f, p, tenv)
+      t = nil
+      with_env(tenv, nil, f.mod) { t = resolve_type(p.type, p.line, p.col) }
+      return nil if t == "error"
+      return t if cv_param_type?(t)
+      in_module(f.mod) do
+        err("E125", "comptime value parameter '#{p.name}' must be an integer, bool, str or enum, found #{t}; pass a type, or an enum, instead", p.line, p.col)
+      end
+      nil
+    end
+
+    # The value of argument e for comptime parameter `name` of type t, or
+    # nil after an error.
+    def cv_value(e, t, name)
+      before = @diagnostics.length
+      got = check_expr(e, t)
+      return nil if got == "error"
+      expect_type(t, got, e)
+      return nil if @diagnostics.length > before
+      v = cv_of(e)
+      return CompVal.new(t, v.val) unless v.nil?
+      lit = e
+      c = const_ref(e)
+      lit = c.lit unless c.nil? || c.lit.is_a?(ComptimeExpr)
+      val = if INT_TYPES.include?(t)
+              int_const?(lit) ? eval_int(lit) : nil
+            elsif t == "bool"
+              lit.is_a?(BoolLit) ? lit.value : nil
+            elsif t == "str"
+              lit.is_a?(StrLit) ? lit.value : nil
+            elsif lit.is_a?(EnumLit) || (lit.is_a?(Field) && lit.obj.is_a?(Var))
+              lit.name
+            end
+      if val.nil?
+        why = e.is_a?(ComptimeExpr) || (!c.nil? && c.lit.is_a?(ComptimeExpr)) ? "; a `comptime` value is worked out only after the program is checked" : ""
+        err("E125", "comptime parameter '#{name}' takes a value known when compiling: a literal, a constant, integer arithmetic on those, or a comptime parameter#{why}", e.line, e.col)
+        return nil
+      end
+      CompVal.new(t, val)
+    end
+
+    # The arguments of type function f: a type for a `comptime T: type`, a
+    # CompVal for a value parameter. raw: expressions (Vec(3) in code) or
+    # written types (Vec(3) as a type, where a plain name may be a
+    # constant). nil after an error.
+    def type_fn_args(f, raw, line, col, written)
+      if f.params.length != raw.length || f.params.any? { |p| p.mode != "comptime" }
+        err("E104", "'#{written}' takes #{f.params.length} comptime argument(s) but #{raw.length} were given", line, col)
+        return nil
+      end
+      tenv = {}
+      out = []
+      f.params.each_with_index do |p, i|
+        a = raw[i]
+        if p.type == "type"
+          t = type_node?(a) ? resolve_type(a, line, col) : type_arg(a)
+          return nil if t == "error"
+          tenv[p.name] = t
+          out << t
+        else
+          pt = value_param_type(f, p, tenv)
+          return nil if pt.nil?
+          # A plain name is a constant or a comptime parameter, or else a type.
+          a = Var.new(a, line, col) if a.is_a?(String) && (!const_ref(Var.new(a, line, col)).nil? || !lookup(a).nil?)
+          if type_node?(a)
+            err("E125", "comptime parameter '#{p.name}' of '#{written}' takes a value of type #{pt}, not a type", line, col)
+            return nil
+          end
+          v = cv_value(a, pt, p.name)
+          return nil if v.nil?
+          out << v
+        end
+      end
+      out
+    end
+
+    def type_node?(a)
+      a.is_a?(String) || a.is_a?(ArrayType) || a.is_a?(SliceType) || a.is_a?(ErrType) || a.is_a?(OptType) ||
+        a.is_a?(GenericType) || a.is_a?(ThisType) || a.is_a?(PtrType) || a.is_a?(FnType)
+    end
+
+    # An array type's length, an Integer, or nil after an error: a literal,
+    # or a constant, a comptime parameter or integer arithmetic on those.
+    def array_len(len, line, col)
+      return len if len.is_a?(Integer)
+      v = cv_of(len)
+      return v.val if !v.nil? && v.val.is_a?(Integer)
+      unless int_const?(len)
+        check_expr(len) if len.is_a?(Var) && !const_ref(len).nil?
+        err("E150", "an array length is known when compiling: a literal, a constant, a comptime parameter, or integer arithmetic on those", line, col)
+        return nil
+      end
+      n = eval_int(len)
+      return nil if n.nil?
+      if n.is_a?(String)
+        err("E003", "array length #{n} does not fit in i64", line, col)
+        return nil
+      end
+      n
+    end
+
+    # Puts comptime value v in place of `name` in f: its body, and the
+    # types of its parameters and result.
+    def cv_subst_func(f, name, v)
+      val = [:lit, v]
+      f.params.each { |p| p.type = ct_subst_type(p.type, name, val) unless p.name == name }
+      f.ret = ct_subst_type(f.ret, name, val)
+      ct_subst_block(f.body, name, val) unless f.body.nil?
+    end
+
+    # The same in a type function's struct: its fields' types and methods.
+    def cv_subst_struct(st, name, v)
+      st.members.each { |m| m.type = ct_subst_type(m.type, name, [:lit, v]) }
+      st.fns.each { |m| cv_subst_func(m, name, v) }
+    end
+
+    # Puts a comptime value in place of `name` in a written type: an array
+    # length ([N]u8) or a type function's argument (Vec(N)).
+    def ct_subst_type(t, name, val)
+      return t unless val[0] == :lit
+      case t
+      when ArrayType
+        t.len = ct_subst(t.len, name, val) unless t.len.nil? || t.len.is_a?(Integer)
+        t.elem = ct_subst_type(t.elem, name, val)
+      when SliceType then t.elem = ct_subst_type(t.elem, name, val)
+      when ErrType then t.inner = ct_subst_type(t.inner, name, val)
+      when OptType then t.inner = ct_subst_type(t.inner, name, val)
+      when PtrType then t.inner = ct_subst_type(t.inner, name, val)
+      when GenericType
+        (0...t.args.length).each do |i|
+          a = t.args[i]
+          t.args[i] = if a == name
+                        @ct_hits += 1
+                        cv_literal(val[1], 0, 0)
+                      elsif type_node?(a)
+                        ct_subst_type(a, name, val)
+                      else
+                        ct_subst(a, name, val)
+                      end
+        end
+      when FnType
+        (0...t.params.length).each { |i| t.params[i] = ct_subst_type(t.params[i], name, val) }
+        t.ret = ct_subst_type(t.ret, name, val)
+      end
+      t
+    end
+
+    # A comptime if's condition on values: a comparison with a comptime
+    # value on one side (N > 4, name == "id", f == .age), or one that is a
+    # bool (flag); nil for anything else.
+    def cv_cond(e)
+      case e
+      in BoolLit[value:] then cv_of(e).nil? ? nil : value
+      in Binary[op:, lhs:, rhs:]
+        return nil unless COMPARE_OPS.include?(op) && (!cv_of(lhs).nil? || !cv_of(rhs).nil?)
+        l = cv_scalar(lhs)
+        r = cv_scalar(rhs)
+        return nil if l.nil? || r.nil? || l[0] != r[0]
+        if l[0] == :int
+          c = int_cmp(l[1], r[1])
+          case op
+          when "==" then c.zero?
+          when "!=" then !c.zero?
+          when "<" then c.negative?
+          when "<=" then c <= 0
+          when ">" then c.positive?
+          else c >= 0
+          end
+        else
+          return nil unless op == "==" || op == "!="
+          (l[1] == r[1]) == (op == "==")
+        end
+      else nil
+      end
+    end
+
+    # [kind, value] of an operand known when compiling, or nil.
+    def cv_scalar(e)
+      v = cv_of(e)
+      unless v.nil?
+        return [:int, v.val] if INT_TYPES.include?(v.type)
+        return [:bool, v.val] if v.type == "bool"
+        return [:str, v.val] if v.type == "str"
+        return [:enum, v.val]
+      end
+      c = const_ref(e)
+      e = c.lit unless c.nil? || c.lit.nil?
+      return [:int, eval_int(e)] if int_const?(e)
+      case e
+      in BoolLit[value:] then [:bool, value]
+      in StrLit[value:] then [:str, value]
+      in EnumLit[name:] then [:enum, name]
+      else nil
+      end
+    end
+
     # ---- reflection: @typeInfo(T), inline for, @field ----------------------
     #
     # @typeInfo(T) is a union known only when compiling (a CtVal). Before a
@@ -4932,9 +5248,9 @@ module Egg
         end
         info = @types[under(t)]
         case name
-        when "bits" then IntLit.new(tag == "int" ? int_bits(t) : under(t)[1..].to_i, line, col)
-        when "signed" then BoolLit.new(signed?(under(t)), line, col)
-        when "len" then IntLit.new(info.len, line, col)
+        when "bits" then cv_literal(CompVal.new("i64", tag == "int" ? int_bits(t) : under(t)[1..].to_i), line, col)
+        when "signed" then cv_literal(CompVal.new("bool", signed?(under(t))), line, col)
+        when "len" then cv_literal(CompVal.new("i64", info.len), line, col)
         when "child" then ct_type_expr(info.elem || info.inner, line, col)
         when "payload" then ct_type_expr(info.inner, line, col)
         else CtVal.new([:fields, t], line, col)
@@ -4942,7 +5258,7 @@ module Egg
       when :field
         fname, ftype = ct_fields(v[1])[v[2]]
         case name
-        when "name" then StrLit.new(fname, line, col)
+        when "name" then cv_literal(CompVal.new("str", fname), line, col)
         when "type"
           return ct_type_expr(ftype, line, col) unless ftype.nil?
           err("E122", "an enum value has a name and no type", line, col)
@@ -4984,7 +5300,7 @@ module Egg
         Field.new(e.args[0], e.args[1].value, e.line, e.col)
       in Builtin[name: "len", args: [a]]
         e.args[0] = ct_lower(a)
-        return IntLit.new(ct_fields(e.args[0].val[1]).length, e.line, e.col) if e.args[0].is_a?(CtVal) && e.args[0].val[0] == :fields
+        return cv_literal(CompVal.new("i64", ct_fields(e.args[0].val[1]).length), e.line, e.col) if e.args[0].is_a?(CtVal) && e.args[0].val[0] == :fields
         e
       in Builtin[args:]
         (0...args.length).each { |i| args[i] = ct_lower(args[i]) }
@@ -5129,7 +5445,7 @@ module Egg
           copy = Egg.deep_copy(body)
           @ct_hits = 0
           ct_subst_block(copy, var, [:field, t, k]) unless var == "_"
-          ct_subst_block(copy, index_var, [:int, k]) unless index_var.nil? || index_var == "_"
+          ct_subst_block(copy, index_var, [:lit, CompVal.new("i64", k)]) unless index_var.nil? || index_var == "_"
           If.new(BoolLit.new(true, line, col), copy, nil, line, col)
         end
         stmts[i] = If.new(BoolLit.new(true, line, col), Block.new(copies), nil, line, col)
@@ -5210,7 +5526,9 @@ module Egg
 
     def ct_subst_stmt(stmt, name, val)
       case stmt
-      in VarDecl[value:] then stmt.value = ct_subst(value, name, val)
+      in VarDecl[value:, type:]
+        stmt.type = ct_subst_type(type, name, val)
+        stmt.value = ct_subst(value, name, val)
       in Assign[value:, target:]
         stmt.value = ct_subst(value, name, val)
         stmt.target = ct_subst(target, name, val)
@@ -5254,7 +5572,7 @@ module Egg
       in Var[name: n, line:, col:]
         return e unless n == name
         @ct_hits += 1
-        val[0] == :int ? IntLit.new(val[1], line, col) : CtVal.new(val, line, col)
+        val[0] == :lit ? cv_literal(val[1], line, col) : CtVal.new(val, line, col)
       in Unary[operand:]
         e.operand = ct_subst(operand, name, val)
         e
@@ -5281,11 +5599,16 @@ module Egg
         e.lo = ct_subst(lo, name, val)
         e.hi = ct_subst(hi, name, val)
         e
-      in StructLit[fields:]
+      in StructLit[fields:, type:]
+        e.type = ct_subst_type(type, name, val)
         fields.each { |f| f[1] = ct_subst(f[1], name, val) }
         e
-      in ArrayLit[items:]
+      in ArrayLit[items:, type:]
+        e.type = ct_subst_type(type, name, val)
         (0...items.length).each { |i| items[i] = ct_subst(items[i], name, val) }
+        e
+      in TypeExpr[type:]
+        e.type = ct_subst_type(type, name, val)
         e
       in AddrOf | Deref | Try | ComptimeExpr
         e.expr = ct_subst(e.expr, name, val)
@@ -5310,6 +5633,8 @@ module Egg
         e.else_expr = ct_subst(else_expr, name, val)
         e
       in FnLit[body:]
+        e.params.each { |p| p.type = ct_subst_type(p.type, name, val) }
+        e.ret = ct_subst_type(e.ret, name, val)
         ct_subst_block(body, name, val)
         e
       else e
@@ -5353,6 +5678,8 @@ module Egg
     # true/false for a condition made of type comparisons (K == str,
     # K != i64, joined by and / or / !), nil for anything else.
     def comptime_cond(e)
+      v = cv_cond(e)
+      return v unless v.nil?
       case e
       # @typeInfo(T) == .struct: which member the union is.
       in Binary[op: ("==" | "!=") => op, lhs: CtVal[val: [:info, t]], rhs: EnumLit[name:]]
@@ -5398,13 +5725,21 @@ module Egg
       arity = { "Buf" => 1, "MultiArrayList" => 1, "Shared" => 1, "ConcurrentMap" => 2, "MapEntry" => 2 }
       # A type function's instance names a type too (T == Pair(i64)), in
       # another module as well (T == m.Pair(i64)).
+      # Errors in an instance are kept: it is made only once.
       if e.is_a?(MethodCall) && !module_ref(e.obj).nil? && @type_fns.key?(qualify("#{e.obj.name}.#{e.name}"))
-        types = e.args.map { |a| comptime_type(a) }
-        return nil if types.include?(nil)
-        t = instantiate_type_fn(qualify("#{e.obj.name}.#{e.name}"), types, e.line, e.col, "#{e.obj.name}.#{e.name}")
+        written = "#{e.obj.name}.#{e.name}"
+        types = type_fn_args(@type_fns[qualify(written)], e.args, e.line, e.col, written)
+        return nil if types.nil?
+        t = instantiate_type_fn(qualify(written), types, e.line, e.col, written)
         return t == "error" ? nil : t
       end
-      if e.is_a?(Call) && (arity[e.name] == e.args.length || @type_fns.key?(qualify(e.name)))
+      if e.is_a?(Call) && arity[e.name].nil? && @type_fns.key?(qualify(e.name))
+        types = type_fn_args(@type_fns[qualify(e.name)], e.args, e.line, e.col, e.name)
+        return nil if types.nil?
+        t = instantiate_type_fn(qualify(e.name), types, e.line, e.col, e.name)
+        return t == "error" ? nil : t
+      end
+      if e.is_a?(Call) && arity[e.name] == e.args.length
         types = e.args.map { |a| comptime_type(a) }
         return nil if types.include?(nil)
         before = @diagnostics.length
@@ -5413,11 +5748,7 @@ module Egg
             when "MultiArrayList" then soa_type(types, e.line, e.col)
             when "Shared" then shared_type(types, e.line, e.col)
             when "ConcurrentMap" then cmap_type(types, e.line, e.col)
-            when "MapEntry" then map_entry_of(types, e.line, e.col)
-            else
-              # Errors in the instance are kept: it is made only once.
-              t = instantiate_type_fn(qualify(e.name), types, e.line, e.col)
-              return t == "error" ? nil : t
+            else map_entry_of(types, e.line, e.col)
             end
         if @diagnostics.length > before || t == "error"
           @diagnostics.slice!(before..)
@@ -5596,7 +5927,8 @@ module Egg
         owned_place_error(elem, "an array element", line, col)
         return check_all_error(items)
       end
-      len = type.len.nil? ? items.length : type.len
+      len = type.len.nil? ? items.length : array_len(type.len, line, col)
+      return check_all_error(items) if len.nil?
       if len < 1
         err("E124", "an array needs at least one element", line, col)
         return "error"
@@ -5618,7 +5950,8 @@ module Egg
     # An array literal of slices, sliced where it is made: each element is
     # checked as a slice argument.
     def check_slice_array_lit(type, elem, items, line, col)
-      len = type.len.nil? ? items.length : type.len
+      len = type.len.nil? ? items.length : array_len(type.len, line, col)
+      return check_all_error(items) if len.nil?
       if len < 1
         err("E124", "an array needs at least one element", line, col)
         return "error"

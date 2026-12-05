@@ -1846,8 +1846,9 @@ A **type function** returns `type` and its body is exactly
 `return struct { ... }`. `Pair(i64)` then names a struct type; inside the
 struct, `@This()` is that type.
 
-A comptime argument must be a type (E125), and `type` values exist only at
-compile time: no variable or field can hold one.
+A comptime argument must be a type (E125) for a `comptime T: type`, and
+`type` values exist only at compile time: no variable or field can hold
+one. A comptime parameter of another type takes a value (below).
 
 ```egg
 // expect: 2
@@ -1880,6 +1881,78 @@ fn main(io: Io) void {
     io.print(@typeName(Pair(bool)))
 }
 ```
+
+**Comptime values.** `comptime n: i64` takes a value known when
+compiling, of an integer type, `bool`, `str` or an enum (E125 for another
+type: pass a type, or an enum, instead). Each value is an instance of its
+own, as each type is: `repeat(3, ...)` and `repeat(4, ...)` are two
+functions, and in each, n is that value written there, so it may be an
+array's length (`[n]u8`, which takes a constant or integer arithmetic on
+those too: `[SIZE * 2]u8`) and an argument of a type function. A type
+function's parameter may be a value as well: `Vec(3)` is a type of its
+own, named `Vec(3)` (text shows quoted: `Named("id", i64)`).
+
+The argument is a literal, a constant, integer arithmetic on those, a
+comptime parameter of the function making the call, or a value from
+`@typeInfo` (`f.name`, the index of an `inline for`, `info.bits`); a value
+known only when the program runs is E125, and so is `comptime f(...)`,
+which is worked out only after the program is checked. An integer
+argument must fit the parameter's type (E003).
+
+An `if` whose condition compares a comptime value (`n > 4`,
+`name == "id"`, `m == .fast`, or is a `bool` one: `if (loud)`) is decided
+at compile time, as one comparing types is: only the branch it chooses is
+checked and generated, so `@field(v, name)` stands in a branch only the
+names of fields that have it reach.
+
+```egg
+// expect: hi
+// expect: hi
+// expect: 3
+// expect: Vec(4)
+// expect: safe
+uses io
+
+const Mode = enum { fast, safe }
+const SIZE = 4
+
+fn repeat(comptime n: i64, io: Io, s: str) void {
+    var i: i64 = 0
+    while (i < n) {
+        io.print(s)
+        i = i + 1
+    }
+}
+
+fn Vec(comptime N: i64) type {
+    return struct {
+        data: [N]f64
+
+        fn len(self: @This()) i64 {
+            return N
+        }
+    }
+}
+
+fn label(comptime m: Mode) str {
+    if (m == .fast) {
+        return "fast"
+    } else {
+        return "safe"
+    }
+}
+
+fn main(io: Io) void {
+    repeat(2, io, "hi")
+    const v = Vec(3){ .data = [3]f64{ 1.0, 2.0, 3.0 } }
+    io.print(v.len())
+    io.print(@typeName(Vec(SIZE)))
+    io.print(label(.safe))
+}
+```
+
+`examples/comptime_values.egg` has more: text and `bool` values, values
+from `@typeInfo` passed on, and arrays of a comptime length.
 
 **Choosing by type.** An `if` whose condition compares types (`K == str`,
 `K != i64`, joined by `and`, `or` and `!`) is decided at compile time:

@@ -132,7 +132,7 @@ module Egg
   def self.type_src(t)
     case t
     when String then t
-    when ArrayType then "[#{t.len.nil? ? '_' : t.len}]#{type_src(t.elem)}"
+    when ArrayType then "[#{t.len.nil? ? '_' : (t.len.is_a?(Integer) ? t.len : len_src(t.len))}]#{type_src(t.elem)}"
     when SliceType then "[]#{type_src(t.elem)}"
     when ErrType then "!#{type_src(t.inner)}"
     when OptType then "?#{type_src(t.inner)}"
@@ -141,6 +141,15 @@ module Egg
     when PtrType then "*#{type_src(t.inner)}"
     when FnType then "fn(#{t.params.each_with_index.map { |a, i| [t.modes[i], type_src(a)].compact.join(' ') }.join(', ')}) #{type_src(t.ret)}"
     else t.to_s
+    end
+  end
+
+  # An array length written as a name or arithmetic ([N]u8), as text.
+  def self.len_src(e)
+    case e
+    when Var then e.name
+    when IntLit then e.value.to_s
+    else "..."
     end
   end
 

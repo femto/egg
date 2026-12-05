@@ -1,0 +1,56 @@
+// error: E125 @12
+// error: E125 @16
+// error: E125 @45
+// error: E125 @46
+// error: E003 @47
+// error: E150 @48
+// error: E125 @52
+// error: E103 @54
+// error: E104 @56
+uses io
+
+fn scale(comptime x: f64) f64 {
+    return x
+}
+
+fn first(comptime xs: [2]i64) i64 {
+    return xs[0]
+}
+
+fn repeat(comptime n: i64, io: Io) void {
+    io.print(n)
+}
+
+fn small(comptime n: u8) u8 {
+    return n
+}
+
+fn Vec(comptime N: i64) type {
+    return struct {
+        data: [N]f64
+    }
+}
+
+fn three() i64 {
+    return 3
+}
+
+const THREE = comptime three()
+
+fn main(io: Io) void {
+    io.print(scale(1.5))
+    io.print(first([2]i64{ 1, 2 }))
+    var m: i64 = 2
+    m = m + 1
+    repeat(m, io)
+    repeat(THREE, io)
+    io.print(small(300))
+    const buf: [m]u8 = @splat(0)
+    io.print(buf[0])
+}
+
+fn a(v: Vec(i64)) void {}
+
+fn b(v: Vec("x")) void {}
+
+fn c(v: Vec(1, 2)) void {}

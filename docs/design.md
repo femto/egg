@@ -30,7 +30,7 @@ The core follows Zig but stays smaller: it keeps only features that need no runt
 | Pointers and memory | slices, arrays; single-item pointers | v1; raw pointers v2 (holding them is safe; pointer operations such as `p.*` need `allow unsafe`) |
 | Control flow | `if`, `while`, `for`, `switch`, all expressions | v0 (`if`, `while` first) |
 | Errors | errors as values (like `!T`), `try` | v1 |
-| Compile time | `comptime` parameters, generics (functions returning `type`); `comptime e` values worked out when compiling; reflection (`@typeInfo`, `inline for`, `@field`) | v1; `comptime e` done, values that own memory as static constants; reflection done (2026-12-05): a subset of Zig's (`@typeInfo` without declarations or function parameters; other built-in types are `.opaque`), spec section 14 |
+| Compile time | `comptime` parameters (types, and values: integers, `bool`, `str`, enums, since 2026-12-05), generics (functions returning `type`); `comptime e` values worked out when compiling; reflection (`@typeInfo`, `inline for`, `@field`) | v1; `comptime e` done, values that own memory as static constants; reflection done (2026-12-05): a subset of Zig's (`@typeInfo` without declarations or function parameters; other built-in types are `.opaque`), spec section 14 |
 
 **Type syntax is prefix and reads left to right**, as in Go and Zig. Every modifier sits on the left of the type it modifies:
 
