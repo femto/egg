@@ -4367,8 +4367,9 @@ module Egg
         return "'#{name}' is not a variable" if info.nil?
         return info.sources unless info.sources.nil?
         place_sources(e, ret)
-      in SliceExpr[obj: ArrayLit => lit]
-        # [_][]u8{ x, y }[0..] views what its slices do.
+      in SliceExpr[obj: ArrayLit => lit] if slices_lit?(lit)
+        # [_][]u8{ x, y }[0..] views what its slices do (any other array
+        # literal is a temporary of copies, below).
         lit.items.reduce([]) do |out, i|
           s = view_sources(i, ret)
           break s if s.is_a?(String)
@@ -4509,6 +4510,12 @@ module Egg
       return viewable?(value.obj) if value.is_a?(Index) && vt.start_with?("[]")
       value.is_a?(SliceExpr) && viewable?(value.obj)
     end
+
+    # An array literal of slices, [_][]u8{ x, y }.
+    def slices_lit?(lit)
+      @types[lit.ty]&.elem.to_s.start_with?("[]")
+    end
+    public :slices_lit?
 
     # [_][]u8{ x, y }[0..], or an if choosing one: a slice of an array
     # made for a call, which a local cannot keep.

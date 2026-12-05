@@ -1328,10 +1328,12 @@ fn main(io: Io) void {
 (Go's `...string`). The caller makes it where it calls, from an array
 literal of slices sliced at once, `join(a, [_][]u8{ dir, name }[0..])`, and
 the call borrows every element, as if each were an argument of its own.
-Nothing else may hold one (E116): not an array type, a local, a field, a
-result or an `inout` parameter. In the function, `ps[i]` and the variable
-of `for (ps) |p|` are slices that view what the caller's elements do (so a
-result may be one of them), and `ps[lo..hi]` passes part of the list on.
+Nothing else may hold one (E116): not an array type, a field, a result or
+an `inout` parameter, nor a local made from an array literal. In the
+function, `ps[i]` and the variable of `for (ps) |p|` are slices that view
+what the caller's elements do (so a result may be one of them), and
+`ps[lo..hi]` is part of the list, to pass on or to name with a local
+`const rest = ps[1..]`.
 
 ```egg
 // expect: usr/lib/x
@@ -1351,7 +1353,8 @@ fn join(a: Allocator, parts: [][]u8) Buf(u8) {
 }
 
 fn last(parts: [][]u8) []u8 {
-    return parts[@len(parts) - 1]
+    const rest = parts[@len(parts) - 1..]
+    return rest[0]
 }
 
 fn main(io: Io, a: Allocator) void {

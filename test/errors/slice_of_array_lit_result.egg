@@ -1,0 +1,13 @@
+// error: E116 @10
+// A call's result cannot view an array literal of copies: it is a temporary.
+uses io
+
+fn first(xs: []i64) []i64 {
+    return xs[0..1]
+}
+fn main(io: Io) void {
+    var x: i64 = 1
+    const r = first([_]i64{ x }[0..])
+    x = 2
+    io.print(r[0], x)
+}
