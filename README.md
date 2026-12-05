@@ -646,15 +646,16 @@ test/run.rb            test runner, no gems
 
 `editors/vscode` is a VS Code extension: highlighting, go to definition,
 hover, outline, errors as you type (all served by `eggc lsp`) and
-breakpoints. Install it with:
+breakpoints. Install it from the VS Code Marketplace (search *Egg Language*)
+or with:
 
 ```bash
-code --install-extension editors/vscode/egg-lang-0.0.6.vsix
+code --install-extension femto.egg-lang
 ```
 
-Or in VS Code: Extensions view → `...` menu → *Install from VSIX...* →
-pick `editors/vscode/egg-lang-0.0.6.vsix`. Reload the window and `.egg`
-files are highlighted.
+Or from a local checkout: `code --install-extension editors/vscode/egg-lang-0.0.6.vsix`
+(or in VS Code: Extensions view → `...` menu → *Install from VSIX...*).
+Reload the window and `.egg` files are highlighted.
 
 To work on the extension without repackaging, build it once, symlink the
 folder and reload (rerun the build after changing `extension.js`):
