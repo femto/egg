@@ -17,7 +17,11 @@ Language support for Egg (`.egg` files).
 
 ## Install
 
-From the packaged file:
+From the VS Code Marketplace (search *Egg Language*):
+
+    code --install-extension femto.egg-lang
+
+Or from the packaged file in a local checkout:
 
     code --install-extension egg-lang-0.0.6.vsix
 
