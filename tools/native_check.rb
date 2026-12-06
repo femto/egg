@@ -29,7 +29,12 @@ Dir.mktmpdir do |dir|
       r = Open3.capture3(env, RbConfig.ruby, File.join(ROOT, "bin", "eggc"), *args, chdir: ROOT)
       n = Open3.capture3(env, native, *args, chdir: ROOT)
       next if r[0] == n[0] && r[1] == n[1] && r[2].exitstatus == n[2].exitstatus
-      differ << "#{args.join(' ')}: exit #{r[2].exitstatus} on Ruby, #{n[2].exitstatus} native\n  ruby:   #{(r[1] + r[0])[0, 300].inspect}\n  native: #{(n[1] + n[0])[0, 300].inspect}"
+      a = r[1] + r[0]
+      b = n[1] + n[0]
+      # Shown from a little before the first byte that differs.
+      at = (0...[a.length, b.length].min).find { |k| a[k] != b[k] } || [a.length, b.length].min
+      from = [at - 100, 0].max
+      differ << "#{args.join(' ')}: exit #{r[2].exitstatus} on Ruby, #{n[2].exitstatus} native; first difference at byte #{at}\n  ruby:   #{a[from, 400].inspect}\n  native: #{b[from, 400].inspect}"
     end
   end
   puts differ
