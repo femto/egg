@@ -1897,8 +1897,9 @@ comptime parameter of the function making the call, or a value from
 `@typeInfo` (`f.name`, the index of an `inline for`, `info.bits`), or
 `comptime f(...)` and a constant that is one (`const N = comptime f()`),
 whose value an instance needs while the program is checked: eggc works
-it out then, checking and running just the code it calls, once for each
-such value (a C compile each, so it costs a moment). A value known only
+it out then, checking and running just the code it calls (a C compile,
+so it costs a moment). A program's check works each such value out once;
+one needed again inside the code of another is worked out again there. A value known only
 when the program runs is E125. An integer argument must fit the
 parameter's type (E003).
 
@@ -2200,7 +2201,7 @@ the program different, and code that uses pointers (the builtins of
 `allow unsafe`, `p.*`): eggc runs comptime code whenever it checks a
 program, in an editor too, so it must be safe Egg, which can compute,
 allocate and panic but not reach the system (all E160). So is a comptime value
-needed while the program is checked (below) whose code needs another
+needed while the program is checked (above) whose code needs another
 such value, and so on, more than 4 deep. A `comptime` constant may be an array's length
 (`[N]u8`, `[N * 2]u8`), worked out when the type is read, as for a comptime argument
 (section 14); its code cannot need N itself, as in calling a function

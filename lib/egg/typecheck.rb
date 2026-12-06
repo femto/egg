@@ -5061,7 +5061,7 @@ module Egg
         end
       rescue NeedsConst => x
         name = base_name(x.const)
-        return [nil, [Diagnostic.new("E150", "the comptime code that works out #{name} needs #{name} itself (a type or signature with [#{name}]...)", target.is_a?(String) ? @consts[target].line : target.line, target.is_a?(String) ? @consts[target].col : target.col, @modules[mod]&.file)]]
+        return [nil, [Diagnostic.new("E150", "the comptime code that works out #{name} needs #{name} itself (a function it calls, or a type it uses, has [#{name}]...)", target.is_a?(String) ? @consts[target].line : target.line, target.is_a?(String) ? @consts[target].col : target.col, @modules[mod]&.file)]]
       end
       cycle = @diagnostics.select { |d| d.code == "E150" && d.message.include?("itself") }
       return [nil, cycle] unless cycle.empty?
