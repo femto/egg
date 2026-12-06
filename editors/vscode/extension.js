@@ -157,9 +157,16 @@ function activate(context) {
     { documentSelector: [{ scheme: "file", language: "egg" }] }
   );
   client.start().catch((err) => {
-    vscode.window.showErrorMessage(
-      `Egg: could not start '${cmd.join(" ")} lsp' (${err.message}). Check egg.serverPath and egg.rubyPath.`
-    );
+    vscode.window
+      .showErrorMessage(
+        `Egg: could not start '${cmd.join(" ")} lsp' (${err.message}). Check egg.serverPath and egg.rubyPath.`,
+        "Install Egg"
+      )
+      .then((choice) => {
+        if (choice === "Install Egg") {
+          vscode.env.openExternal(vscode.Uri.parse("https://femto.github.io/egg-lang/"));
+        }
+      });
   });
   context.subscriptions.push({ dispose: () => client && client.stop() });
 }
