@@ -20,7 +20,7 @@ const Res = owned struct {
 }
 
 fn new_log(a: Allocator) *Log {
-    return a.create(Log{ .n = 0 })
+    return a.leak(Log{ .n = 0 })
 }
 
 fn make(a: Allocator, log: *Log, id: i64) Res {

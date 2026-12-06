@@ -21,7 +21,7 @@ fn main(io: Io, a: Allocator) !void {
     io.print(@len(make(a)))
     const r = maybe(a)
     const bs: [2]Buf(i64) = @splat(make(a))
-    const p = a.create(make(a))
+    const p = a.leak(make(a))
     const nested = a.alloc(2, make(a))
     io.print(make(a)[0])
 }

@@ -34,9 +34,8 @@
 # of the generated C.
 #
 # Capability values (Io, Allocator) carry no data: the capability is in
-# the type, which the checker tracks. What a.concat, a.int_str and
-# a.create allocate is never freed, so a str or a pointer from them is
-# always valid. A Buf(T) is { T *ptr; int64_t len; int64_t cap; } from
+# the type, which the checker tracks. What a.leak allocates is never
+# freed, so a str or a pointer from it is always valid. A Buf(T) is { T *ptr; int64_t len; int64_t cap; } from
 # malloc (cap: elements allocated, len <= cap), and
 # a.free(b) frees it; the ownership check (own.rb) has made sure that
 # happens exactly once and that nothing uses it after.
@@ -6756,7 +6755,7 @@ module Egg
                line("#{c_type(ret)} #{r} = { .err = 0 };")
                line("if (#{helper('egg_fs_seek')}(#{f}, #{codes[0]}) != 0) #{r}.err = #{io_failed};")
                r
-             when "Allocator.create"
+             when "Allocator.leak_value"
                # A copy of the value in the arena.
                t = args[0].ty
                ptr = tmp
