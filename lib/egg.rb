@@ -33,8 +33,13 @@ module Egg
   # root: src already parsed, for tools that read the annotated AST.
   # pkgs: package name -> directory, as eggc's --pkg gives them.
   def self.check(src, path = nil, root = nil, pkgs = {})
+    # A parsed root is changed by checking: a fresh load copies it first.
+    pristine = root.nil? ? nil : Marshal.dump(root)
     program = Loader.new(src, path, root, pkgs).load
     checker = TypeChecker.new(program)
+    # A comptime value an instance needs is worked out while checking, by
+    # a checker of its own over a fresh load (comptime_now).
+    checker.reload = -> { Loader.new(src, path, pristine.nil? ? nil : Marshal.load(pristine), pkgs).load }
     diags = checker.check
     caps = CapChecker.new(checker)
     # Capabilities and ownership are checked only on a well-typed program.

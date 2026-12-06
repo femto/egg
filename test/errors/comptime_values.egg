@@ -1,12 +1,11 @@
-// error: E125 @12
-// error: E125 @16
-// error: E125 @45
-// error: E125 @46
-// error: E003 @47
-// error: E150 @48
-// error: E125 @52
-// error: E103 @54
-// error: E104 @56
+// error: E125 @11
+// error: E125 @15
+// error: E125 @44
+// error: E003 @46
+// error: E150 @47
+// error: E125 @51
+// error: E103 @53
+// error: E104 @55
 uses io
 
 fn scale(comptime x: f64) f64 {

@@ -1,0 +1,36 @@
+// error: E150 @7
+// error: E160 @33
+// error: E103 @34
+uses io
+
+fn size() i64 {
+    return @len(zeros())
+}
+
+fn zeros() [N]u8 {
+    const xs: [N]u8 = @splat(0)
+    return xs
+}
+
+const N = comptime size()
+
+fn boom() i64 {
+    const xs = [2]i64{ 1, 2 }
+    var i: i64 = 5
+    i = i - 1
+    return xs[i]
+}
+
+fn half() f64 {
+    return 0.5
+}
+
+fn repeat(comptime n: i64, io: Io) void {
+    io.print(n)
+}
+
+fn main(io: Io) void {
+    repeat(comptime boom(), io)
+    repeat(comptime half(), io)
+    io.print(N)
+}
