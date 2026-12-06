@@ -1,6 +1,6 @@
 # Egg for VS Code
 
-Language support for Egg (`.egg` files).
+Language support for the [Egg programming language](https://femto.github.io/egg-lang/) (`.egg` files) — a systems language where a function's power is in its signature, and memory is safe without a GC or lifetime annotations.
 
 - Keywords, types, `@builtins`, numbers (`1_000`, `0x1F`), strings
 - `fn name` definitions and calls, capitalized user types
@@ -23,14 +23,15 @@ From the VS Code Marketplace (search *Egg Language*):
 
 Or from the packaged file in a local checkout:
 
-    code --install-extension egg-lang-0.0.6.vsix
+    code --install-extension egg-lang-0.0.7.vsix
 
 Build it from source with `npm install && npx @vscode/vsce package
 --no-dependencies` in this folder.
 
 ## Language server
 
-Everything except highlighting and breakpoints comes from `eggc lsp`, which
+Everything except highlighting and breakpoints comes from `eggc lsp`
+([install Egg](https://femto.github.io/egg-lang/)), which
 uses the real lexer, parser and checker. The extension starts it from, in
 order: the `egg.serverPath` setting; in an open egg checkout, a native
 `build/bin/eggc` (built with Spinel) if it is newer than the compiler
@@ -51,6 +52,14 @@ native debugger stops on `.egg` lines. This extension only lets you set
 breakpoints; the debugging itself goes through a C debugger extension:
 CodeLLDB (`vadimcn.vscode-lldb`) or C/C++ (`ms-vscode.cpptools`, for gdb).
 
-The egg repository ships `.vscode/launch.json` and `.vscode/tasks.json`:
+The [egg repository](https://github.com/femto/egg) ships `.vscode/launch.json` and `.vscode/tasks.json`:
 open a `.egg` file, set a breakpoint, press F5. Variables show under their
 C names (`v_n` for `n`).
+
+## Links
+
+- [Egg website & install](https://femto.github.io/egg-lang/)
+- [Learn Egg](https://femto.github.io/egg-lang/learn/)
+- [Language spec](https://femto.github.io/egg-lang/spec/)
+- [GitHub repository](https://github.com/femto/egg)
+- [Report an issue](https://github.com/femto/egg/issues)
