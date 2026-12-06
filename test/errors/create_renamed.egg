@@ -1,4 +1,4 @@
-// error: E122 @6
+// error: E122 @6 "a.create is now a.leak"
 // a.create was renamed a.leak: the error says so.
 uses alloc
 
