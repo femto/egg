@@ -1,0 +1,21 @@
+// error: E150 @17
+uses io
+
+const Holder = struct {
+    xs: [N]u8
+}
+
+fn size() i64 {
+    const h = Holder{ .xs = @splat(1) }
+    return @len(h.xs)
+}
+
+fn use(h: Holder) i64 {
+    return @len(h.xs)
+}
+
+const N = comptime size()
+
+fn main(io: Io) void {
+    io.print(N)
+}

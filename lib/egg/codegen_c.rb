@@ -3917,7 +3917,7 @@ module Egg
         names = info.members.map { |m| c_string(m) }.join(", ")
         out << "static const char *const #{info.c_name}_names[] = { #{names} };\n"
       end
-      if @checker.main_sig.ret == "!void"
+      if @checker.main_sig&.ret == "!void"
         names = ["\"\""] + @checker.error_names.map { |n| c_string(n) }
         out << "static const char *const egg_error_names[] = { #{names.join(', ')} };\n"
       end

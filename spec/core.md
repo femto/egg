@@ -1894,10 +1894,13 @@ own, named `Vec(3)` (text shows quoted: `Named("id", i64)`).
 
 The argument is a literal, a constant, integer arithmetic on those, a
 comptime parameter of the function making the call, or a value from
-`@typeInfo` (`f.name`, the index of an `inline for`, `info.bits`); a value
-known only when the program runs is E125, and so is `comptime f(...)`,
-which is worked out only after the program is checked. An integer
-argument must fit the parameter's type (E003).
+`@typeInfo` (`f.name`, the index of an `inline for`, `info.bits`), or
+`comptime f(...)` and a constant that is one (`const N = comptime f()`),
+whose value an instance needs while the program is checked: eggc works
+it out then, checking and running just the code it calls, once for each
+such value (a C compile each, so it costs a moment). A value known only
+when the program runs is E125. An integer argument must fit the
+parameter's type (E003).
 
 An `if` whose condition compares a comptime value (`n > 4`,
 `name == "id"`, `m == .fast`, or is a `bool` one: `if (loud)`) is decided
@@ -2196,8 +2199,12 @@ seconds, and code that reads the clock, random bytes or an address
 the program different, and code that uses pointers (the builtins of
 `allow unsafe`, `p.*`): eggc runs comptime code whenever it checks a
 program, in an editor too, so it must be safe Egg, which can compute,
-allocate and panic but not reach the system (all E160). A `comptime` constant is not known while types are
-read, so it cannot be an array's length (E150).
+allocate and panic but not reach the system (all E160). So is a comptime value
+needed while the program is checked (below) whose code needs another
+such value, and so on, more than 4 deep. A `comptime` constant may be an array's length
+(`[N]u8`, `[N * 2]u8`), worked out when the type is read, as for a comptime argument
+(section 14); its code cannot need N itself, as in calling a function
+whose signature has `[N]u8` (E150).
 
 **Static data.** A value that owns memory (a `Buf`, or a struct holding
 one, such as a `HashMap` or a compiled regex) can only be a top-level

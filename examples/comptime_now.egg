@@ -1,0 +1,72 @@
+// comptime f(...) as a comptime argument, and a comptime constant as one
+// and as an array length ([N]u8, in a signature too): worked out while
+// the program is checked.
+// expect: 8
+// expect: 55
+// expect: safe
+// expect: fast
+// expect: hello
+// expect: 55
+// expect: 7
+// expect: 110
+// expect: Vec(3)
+uses io
+
+const Mode = enum { fast, safe }
+
+fn fib(n: i64) i64 {
+    if (n < 2) {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn pick() Mode {
+    return .safe
+}
+
+fn greet() str {
+    return "hello"
+}
+
+const N = comptime fib(10)
+
+fn repeat(comptime n: i64, io: Io) void {
+    io.print(n)
+}
+
+fn label(comptime m: Mode) str {
+    if (m == .fast) {
+        return "fast"
+    } else {
+        return "safe"
+    }
+}
+
+fn say(comptime s: str, io: Io) void {
+    io.print(s)
+}
+
+fn Vec(comptime K: i64) type {
+    return struct {
+        data: [K]i64
+    }
+}
+
+fn first(xs: [N]u8) u8 {
+    return xs[0]
+}
+
+fn main(io: Io) void {
+    repeat(comptime fib(6), io)
+    repeat(N, io)
+    io.print(label(comptime pick()))
+    io.print(label(.fast))
+    say(comptime greet(), io)
+    const buf: [N]u8 = @splat(7)
+    io.print(@len(buf))
+    io.print(first(buf))
+    const pairs: [N * 2]u8 = @splat(0)
+    io.print(@len(pairs))
+    io.print(@typeName(Vec(comptime fib(4))))
+}
