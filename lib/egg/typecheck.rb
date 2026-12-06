@@ -974,6 +974,14 @@ module Egg
       @registering += 1
       begin
         in_module(d.mod) { outside_aliases { register_members(d, info) } }
+      rescue NeedsConst
+        # Its fields need the comptime constant being worked out: it is
+        # not registered at all, so every use of it meets that again.
+        @types.delete(d.name)
+        @type_order.delete(d.name)
+        prefix = method_key(d.name, "")
+        @sigs.delete_if { |k, _| k.start_with?(prefix) }
+        raise
       ensure
         @registering -= 1
       end
@@ -5244,6 +5252,9 @@ module Egg
         err("E150", "an array length is an integer; the comptime constant #{base_name(c.name)} is not one", line, col)
         return nil
       end
+      # [N * 2]u8: the comptime constants in it first, then the arithmetic.
+      len = fold_comptime_consts(len, line, col)
+      return nil if len.nil?
       unless int_const?(len)
         check_expr(len) if len.is_a?(Var) && !const_ref(len).nil?
         err("E150", "an array length is known when compiling: a literal, a constant, a comptime parameter, or integer arithmetic on those", line, col)
@@ -5256,6 +5267,32 @@ module Egg
         return nil
       end
       n
+    end
+
+    # e with each comptime constant in it (const N = comptime f()) replaced
+    # by its value, as a new expression; nil after an error.
+    def fold_comptime_consts(e, line, col)
+      case e
+      in Unary[op:, operand:]
+        x = fold_comptime_consts(operand, line, col)
+        x.nil? ? nil : Unary.new(op, x, e.line, e.col)
+      in Binary[op:, lhs:, rhs:]
+        l = fold_comptime_consts(lhs, line, col)
+        r = l.nil? ? nil : fold_comptime_consts(rhs, line, col)
+        r.nil? ? nil : Binary.new(op, l, r, e.line, e.col)
+      else
+        c = const_ref(e)
+        return e if c.nil? || !c.value.is_a?(ComptimeExpr)
+        raise NeedsConst.new(c.name) if @ct_pending.include?(c.name)
+        lit = comptime_now(c.name, nil, e)
+        return nil if lit.nil?
+        n = ct_lit_value(lit)
+        unless n.is_a?(Integer)
+          err("E150", "an array length is an integer; the comptime constant #{base_name(c.name)} is not one", line, col)
+          return nil
+        end
+        int_literal(n, e.line, e.col)
+      end
     end
 
     # Puts comptime value v in place of `name` in f: its body, and the

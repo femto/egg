@@ -8,6 +8,7 @@
 // expect: hello
 // expect: 55
 // expect: 7
+// expect: 110
 // expect: Vec(3)
 uses io
 
@@ -65,5 +66,7 @@ fn main(io: Io) void {
     const buf: [N]u8 = @splat(7)
     io.print(@len(buf))
     io.print(first(buf))
+    const pairs: [N * 2]u8 = @splat(0)
+    io.print(@len(pairs))
     io.print(@typeName(Vec(comptime fib(4))))
 }

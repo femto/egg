@@ -2199,8 +2199,10 @@ seconds, and code that reads the clock, random bytes or an address
 the program different, and code that uses pointers (the builtins of
 `allow unsafe`, `p.*`): eggc runs comptime code whenever it checks a
 program, in an editor too, so it must be safe Egg, which can compute,
-allocate and panic but not reach the system (all E160). A `comptime` constant may be an array's length
-(`[N]u8`), worked out when the type is read, as for a comptime argument
+allocate and panic but not reach the system (all E160). So is a comptime value
+needed while the program is checked (below) whose code needs another
+such value, and so on, more than 4 deep. A `comptime` constant may be an array's length
+(`[N]u8`, `[N * 2]u8`), worked out when the type is read, as for a comptime argument
 (section 14); its code cannot need N itself, as in calling a function
 whose signature has `[N]u8` (E150).
 
