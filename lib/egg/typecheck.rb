@@ -77,6 +77,16 @@ module Egg
   # ext: an `extern struct`, whose fields are all C types
   TInfo = Struct.new(:canon, :kind, :fields, :members, :elem, :len, :inner, :c_name, :line, :col, :member_lines, :fn_line, :return_line, :mod, :resource, :deinit, :modes, :ext)
 
+  # Raised while a comptime constant is worked out (comptime_now) where a
+  # type or signature needs that same constant ([N]u8 with N the one).
+  class NeedsConst < StandardError
+    attr_reader :const
+    def initialize(const)
+      super(const)
+      @const = const
+    end
+  end
+
   class TypeChecker
     # Io and Allocator are capability values: opaque, and only `main`
     # receives them (from the runtime); everything else is passed them.
@@ -227,6 +237,7 @@ module Egg
     # Prefixes of generated C names.
     C_PREFIXES = %w[egg_ fn_ ty_ v_ f_ m_ _t].freeze
 
+    attr_accessor :reload, :ct_depth, :ct_pending
     attr_reader :ct_arms, :diagnostics, :types, :type_order, :concrete, :error_names, :main_sig, :modules, :externs, :comptimes, :closures
 
     def initialize(program)
@@ -261,6 +272,13 @@ module Egg
       @externs = []        # Sigs of extern fns, every declaration, in order
       @ct_hits = 0         # names ct_subst replaced (a const from @typeInfo must be used)
       @cv_types = {}       # canons of type function instances with comptime values (Vec(3))
+      @reload = nil        # loads the program afresh, for comptime_now (Egg.check sets it)
+      @ct_depth = 0        # how many comptime_now checkers this one is inside
+      @ct_pending = []     # comptime constants being worked out by the checkers this is inside
+      @ct_now = {}         # comptime values worked out while checking, by what they come from
+      @unavailable = {}.compare_by_identity # Sig -> the constant its signature needs (comptime_now)
+      @ct_deferred = {}.compare_by_identity # Sigs a comptime_now checker checks once called
+      @sig_errors = {}.compare_by_identity  # Sig -> errors of its signature, kept back until it is called
       @ct_arms = {}        # [module, line] of each arm of a switch on @typeInfo -> chosen by some instance
       @extern_c = {}       # C name -> Sig, to catch clashing declarations
       @modules = program.modules || { "" => ModuleInfo.new("", nil, nil, program.uses || [], {}, [], [], program.allows || [], program.links || []) }
@@ -364,11 +382,29 @@ module Egg
         end
       end
       # Types first (so signatures can refer to them), then signatures.
-      @decls.each_value { |d| decl_type(d) }
+      @decls.each_value do |d|
+        begin
+          decl_type(d)
+        rescue NeedsConst
+          nil # met again where it is used, which then cannot be worked out
+        end
+      end
       @program.funcs.each do |f|
         sig = @sigs[f.name]
         next if sig.nil? || sig.func != f
-        build_sig(sig)
+        before = @diagnostics.length
+        begin
+          build_sig(sig)
+        rescue NeedsConst => x
+          @unavailable[sig] = x.const
+          next
+        end
+        # A comptime_now checker reports a signature's errors only if its
+        # code calls the function.
+        if @ct_depth > 0 && @diagnostics.length > before
+          @sig_errors[sig] = @diagnostics.slice!(before..)
+          next
+        end
         if f.ext.nil?
           enqueue(sig)
         else
@@ -789,6 +825,11 @@ module Egg
 
     def enqueue(sig)
       return if sig.checked
+      # A checker of comptime_now checks only what its code calls.
+      if @ct_depth > 0
+        @ct_deferred[sig] = true
+        return
+      end
       sig.checked = true
       @queue << sig
     end
@@ -933,6 +974,14 @@ module Egg
       @registering += 1
       begin
         in_module(d.mod) { outside_aliases { register_members(d, info) } }
+      rescue NeedsConst
+        # Its fields need the comptime constant being worked out: it is
+        # not registered at all, so every use of it meets that again.
+        @types.delete(d.name)
+        @type_order.delete(d.name)
+        prefix = method_key(d.name, "")
+        @sigs.delete_if { |k, _| k.start_with?(prefix) }
+        raise
       ensure
         @registering -= 1
       end
@@ -3616,6 +3665,15 @@ module Egg
 
     # A call edge for the capability check.
     def record_call(sig, line, col)
+      @diagnostics.concat(@sig_errors.delete(sig)) if @sig_errors.key?(sig)
+      if @ct_deferred.key?(sig)
+        @ct_deferred.delete(sig)
+        sig.checked = true
+        @queue << sig
+      end
+      unless (c = @unavailable[sig]).nil?
+        err("E150", "the comptime code that works out #{base_name(c)} calls #{sig.name}, whose signature needs #{base_name(c)} itself", line, col)
+      end
       @current.calls << [sig, line, col] unless @current.nil?
     end
 
@@ -4933,6 +4991,93 @@ module Egg
       end
     end
 
+    # ---- comptime values while checking --------------------------------------
+    #
+    # A comptime value an instance or a type needs (repeat(comptime f()),
+    # [N]u8 with const N = comptime f()) is worked out on the spot: a fresh
+    # checker, over a fresh load of the program, checks just that code and
+    # what it calls, and runs it as comptime.rb runs any comptime code. This
+    # checker's state is not touched (the code generator changes the one it
+    # is given), and each value is worked out once.
+
+    COMPTIME_NOW_DEPTH = 4
+
+    # The literal comptime gave for target (a ComptimeExpr as written, or a
+    # constant's name), or nil after an error. at: where it is needed.
+    def comptime_now(target, expected, at)
+      key = target.is_a?(String) ? "const #{target}" : "#{@mod.prefix}|#{expected}|#{Marshal.dump(target)}"
+      return @ct_now[key] if @ct_now.key?(key)
+      lit = nil
+      if @reload.nil?
+        err("E160", "a comptime value is worked out here while the program is checked, which needs its source; this tool has none", at.line, at.col)
+      elsif @ct_depth >= COMPTIME_NOW_DEPTH
+        err("E160", "comptime values needed while checking nest more than #{COMPTIME_NOW_DEPTH} deep", at.line, at.col)
+      else
+        fresh = TypeChecker.new(@reload.call)
+        fresh.reload = @reload
+        fresh.ct_depth = @ct_depth + 1
+        fresh.ct_pending = target.is_a?(String) ? @ct_pending + [target] : @ct_pending
+        lit, diags = fresh.comptime_value(target, @mod.prefix, expected)
+        diags.each { |d| @diagnostics << d unless @diagnostics.any? { |o| o.code == d.code && o.line == d.line && o.col == d.col && o.message == d.message } }
+        if lit.nil? && diags.empty?
+          err("E160", "this comptime value could not be worked out: the code it runs has errors", at.line, at.col)
+        end
+      end
+      @ct_now[key] = lit
+      lit
+    end
+
+    # The value of a literal comptime gave: an Integer (or digits), true or
+    # false, the text, an enum member's name; nil for any other.
+    def ct_lit_value(lit)
+      case lit
+      in IntLit[value:] then value
+      in Unary[op: "-", operand: IntLit[value:]] then value.is_a?(String) ? "-#{value}" : -value
+      in BoolLit[value:] then value
+      in StrLit[value:] then value
+      in EnumLit[name:] then name
+      else nil
+      end
+    end
+
+    public
+
+    # For comptime_now, on a fresh checker: checks target and the code it
+    # calls, then runs it. [literal, diagnostics]; [nil, []] when the code
+    # has errors, which the program's own checker reports too.
+    def comptime_value(target, mod, expected)
+      begin
+        collect
+        @sigs_ready = true
+        e = nil
+        in_module(mod) do
+          if target.is_a?(String)
+            c = @consts[target]
+            const_type(c)
+            e = c.value
+          else
+            e = target
+            check_expr(e, expected)
+          end
+        end
+        until @queue.empty?
+          check_body(@queue.shift)
+        end
+      rescue NeedsConst => x
+        name = base_name(x.const)
+        return [nil, [Diagnostic.new("E150", "the comptime code that works out #{name} needs #{name} itself (a function it calls, or a type it uses, has [#{name}]...)", target.is_a?(String) ? @consts[target].line : target.line, target.is_a?(String) ? @consts[target].col : target.col, @modules[mod]&.file)]]
+      end
+      cycle = @diagnostics.select { |d| d.code == "E150" && d.message.include?("itself") }
+      return [nil, cycle] unless cycle.empty?
+      return [nil, []] unless @diagnostics.empty?
+      return [nil, []] unless OwnershipChecker.new(self).check.empty?
+      diags = Comptime.new(@program, self).evaluate
+      return [nil, diags] unless diags.empty?
+      [e.info[:lit], []]
+    end
+
+    private
+
     # ---- comptime value parameters ------------------------------------------
     #
     # `comptime n: i64` takes a value known when compiling; each value makes
@@ -5019,6 +5164,24 @@ module Egg
     # nil after an error.
     def cv_value(e, t, name)
       before = @diagnostics.length
+      # comptime f(...), or a constant that is one, is worked out now.
+      c0 = const_ref(e)
+      if e.is_a?(ComptimeExpr) || (!c0.nil? && c0.value.is_a?(ComptimeExpr))
+        raise NeedsConst.new(c0.name) if !c0.nil? && @ct_pending.include?(c0.name)
+        target = c0.nil? ? Egg.deep_copy(e) : c0.name
+        got = check_expr(e, t)
+        return nil if got == "error"
+        expect_type(t, got, e)
+        return nil if @diagnostics.length > before
+        # Its value is wanted here, not in the program: nothing to run later.
+        @comptimes.reject! { |x| x.equal?(e) }
+        lit = comptime_now(target, t, e)
+        return nil if lit.nil?
+        val = ct_lit_value(lit)
+        return CompVal.new(t, val) unless val.nil?
+        err("E125", "comptime parameter '#{name}' takes an integer, bool, str or enum; this comptime value is not one", e.line, e.col)
+        return nil
+      end
       got = check_expr(e, t)
       return nil if got == "error"
       expect_type(t, got, e)
@@ -5038,8 +5201,7 @@ module Egg
               lit.name
             end
       if val.nil?
-        why = e.is_a?(ComptimeExpr) || (!c.nil? && c.lit.is_a?(ComptimeExpr)) ? "; a `comptime` value is worked out only after the program is checked" : ""
-        err("E125", "comptime parameter '#{name}' takes a value known when compiling: a literal, a constant, integer arithmetic on those, or a comptime parameter#{why}", e.line, e.col)
+        err("E125", "comptime parameter '#{name}' takes a value known when compiling: a literal, a constant, integer arithmetic on those, a comptime parameter, or `comptime f(...)`", e.line, e.col)
         return nil
       end
       CompVal.new(t, val)
@@ -5091,6 +5253,20 @@ module Egg
       return len if len.is_a?(Integer)
       v = cv_of(len)
       return v.val if !v.nil? && v.val.is_a?(Integer)
+      # const N = comptime f(): worked out now ([N]u8).
+      c = const_ref(len)
+      if !c.nil? && c.value.is_a?(ComptimeExpr)
+        raise NeedsConst.new(c.name) if @ct_pending.include?(c.name)
+        lit = comptime_now(c.name, nil, len)
+        return nil if lit.nil?
+        n = ct_lit_value(lit)
+        return n if n.is_a?(Integer)
+        err("E150", "an array length is an integer; the comptime constant #{base_name(c.name)} is not one", line, col)
+        return nil
+      end
+      # [N * 2]u8: the comptime constants in it first, then the arithmetic.
+      len = fold_comptime_consts(len, line, col)
+      return nil if len.nil?
       unless int_const?(len)
         check_expr(len) if len.is_a?(Var) && !const_ref(len).nil?
         err("E150", "an array length is known when compiling: a literal, a constant, a comptime parameter, or integer arithmetic on those", line, col)
@@ -5103,6 +5279,32 @@ module Egg
         return nil
       end
       n
+    end
+
+    # e with each comptime constant in it (const N = comptime f()) replaced
+    # by its value, as a new expression; nil after an error.
+    def fold_comptime_consts(e, line, col)
+      case e
+      in Unary[op:, operand:]
+        x = fold_comptime_consts(operand, line, col)
+        x.nil? ? nil : Unary.new(op, x, e.line, e.col)
+      in Binary[op:, lhs:, rhs:]
+        l = fold_comptime_consts(lhs, line, col)
+        r = l.nil? ? nil : fold_comptime_consts(rhs, line, col)
+        r.nil? ? nil : Binary.new(op, l, r, e.line, e.col)
+      else
+        c = const_ref(e)
+        return e if c.nil? || !c.value.is_a?(ComptimeExpr)
+        raise NeedsConst.new(c.name) if @ct_pending.include?(c.name)
+        lit = comptime_now(c.name, nil, e)
+        return nil if lit.nil?
+        n = ct_lit_value(lit)
+        unless n.is_a?(Integer)
+          err("E150", "an array length is an integer; the comptime constant #{base_name(c.name)} is not one", line, col)
+          return nil
+        end
+        int_literal(n, e.line, e.col)
+      end
     end
 
     # Puts comptime value v in place of `name` in f: its body, and the
