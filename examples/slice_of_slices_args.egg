@@ -1,0 +1,28 @@
+// A slice of an array literal holds what its elements hold: the name
+// computed from p.k is a copy, so p may be inout in the same call.
+// expect: 4
+uses io
+
+fn name(k: i64) str {
+    return if (k == 1) "one" else "other"
+}
+
+const P = struct {
+    k: i64
+    n: i64
+
+    fn report(inout p: P, args: [][]u8) void {
+        p.n = p.n + @len(args)
+    }
+
+    fn report_one(inout p: P, s: []u8) void {
+        p.n = p.n + @len(s)
+    }
+}
+
+fn main(io: Io) void {
+    var p = P{ .k = 1, .n = 0 }
+    p.report_one(name(p.k))
+    p.report([_][]u8{ name(p.k) }[0..])
+    io.print(p.n)
+}
