@@ -2,9 +2,13 @@
   "name": "egg-lang",
   "displayName": "Egg Language",
   "description": "Syntax highlighting, go to definition, hover, outline, diagnostics and breakpoints for the Egg programming language",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "publisher": "femto",
   "license": "MIT",
+  "homepage": "https://femto.github.io/egg-lang/",
+  "bugs": {
+    "url": "https://github.com/femto/egg/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/femto/egg"

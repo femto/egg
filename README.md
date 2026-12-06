@@ -660,7 +660,7 @@ or with:
 code --install-extension femto.egg-lang
 ```
 
-Or from a local checkout: `code --install-extension editors/vscode/egg-lang-0.0.6.vsix`
+Or from a local checkout: `code --install-extension editors/vscode/egg-lang-0.0.7.vsix`
 (or in VS Code: Extensions view → `...` menu → *Install from VSIX...*).
 Reload the window and `.egg` files are highlighted.
 
@@ -669,7 +669,7 @@ folder and reload (rerun the build after changing `extension.js`):
 
 ```bash
 (cd editors/vscode && npm install && npm run vscode:prepublish)
-ln -s "$PWD/editors/vscode" ~/.vscode/extensions/femto.egg-lang-0.0.6
+ln -s "$PWD/editors/vscode" ~/.vscode/extensions/femto.egg-lang-0.0.7
 ```
 
 Rebuild the `.vsix` with `cd editors/vscode && npx @vscode/vsce package --no-dependencies`.
