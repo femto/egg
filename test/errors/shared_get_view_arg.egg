@@ -1,0 +1,25 @@
+// error: E117 @23
+// error: E117 @24
+// A get() whose value owns a buffer lends what the Shared holds: with
+// inout p, passing it is still a borrow of p (as an argument or an element).
+uses alloc, thread
+
+const P = struct {
+    s: Shared(Buf(u8))
+    n: i64
+
+    fn take(inout p: P, x: []u8) void {
+        p.n = p.n + @len(x)
+    }
+
+    fn takes(inout p: P, xs: [][]u8) void {
+        p.n = p.n + @len(xs)
+    }
+}
+
+fn main(a: Allocator, threads: Threads) void {
+    var p = P{ .s = threads.share(a.concat("ab", "")), .n = 0 }
+    defer p.s.close()
+    p.take(p.s.get())
+    p.takes([_][]u8{ p.s.get() }[0..])
+}
