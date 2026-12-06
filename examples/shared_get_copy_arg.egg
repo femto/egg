@@ -1,0 +1,24 @@
+// A copied Shared(i64).get() holds nothing of p, as an argument or an element.
+// expect: 4
+uses io, thread
+
+const P = struct {
+    s: Shared(i64)
+    n: i64
+
+    fn take(inout p: P, x: i64) void {
+        p.n = p.n + x
+    }
+
+    fn takes(inout p: P, xs: []i64) void {
+        p.n = p.n + @len(xs)
+    }
+}
+
+fn main(io: Io, threads: Threads) void {
+    var p = P{ .s = threads.share(@as(i64, 3)), .n = 0 }
+    defer p.s.close()
+    p.take(p.s.get())
+    p.takes([_]i64{ p.s.get() }[0..])
+    io.print(p.n)
+}

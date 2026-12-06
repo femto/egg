@@ -4685,6 +4685,9 @@ module Egg
       p = place_path(e)
       return owned?(e.ty) && overlap?(p, path) unless p.nil?
       case e
+      # [_][]u8{ x, f(y) }[0..]: what its elements hold, as an argument
+      # each (an element that is a copy holds nothing).
+      in SliceExpr[obj: ArrayLit => lit, lo:, hi:] then lit.items.any? { |x| holds?(x, path) } || holds?(lo, path) || (!hi.nil? && holds?(hi, path))
       in SliceExpr[obj:, lo:, hi:] then mentions_path?(obj, path) || holds?(lo, path) || (!hi.nil? && holds?(hi, path))
       in Index[obj:, index:]
         # An owned element is lent by its container: xs[0] holds xs. A
@@ -4703,8 +4706,9 @@ module Egg
         (borrowed + sunk(info&.[](:args) || args, info)).any? { |x| holds?(x, path) }
       in Builtin[args:] then args.any? { |x| holds?(x, path) }
       in MethodCall[obj:] if shared_get?(e)
-        # s.get() lends what s holds.
-        holds?(obj, path)
+        # s.get() lends what s holds; a value that owns nothing and is no
+        # view (an i64, a plain struct) is a copy and holds nothing.
+        (owned?(e.ty) || str_like?(e.ty) || !slice_in(e.ty).nil?) && holds?(obj, path)
       in MethodCall[obj:, info: { soa_field: String => f }]
         # s.items(.x) lends only the column x (of an element: the
         # container's column, as inout_path names it).

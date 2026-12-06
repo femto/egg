@@ -1,0 +1,17 @@
+// error: E117 @16
+// An element that views p.b is a borrow of p, which the call changes.
+uses alloc
+
+const P = struct {
+    b: Buf(u8)
+
+    fn report(inout p: P, a: Allocator, args: [][]u8) void {
+        a.push(&p.b, @as(u8, @len(args)))
+    }
+}
+
+fn main(a: Allocator) void {
+    var p = P{ .b = a.concat("x", "") }
+    defer a.free(p.b)
+    p.report(a, [_][]u8{ p.b[0..] }[0..])
+}
