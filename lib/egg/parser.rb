@@ -182,7 +182,7 @@ module Egg
           return SliceType.new(parse_type)
         end
         len = nil
-        if at?(:int)
+        if at?(:int) && @tokens[@pos + 1].kind == :op && @tokens[@pos + 1].text == "]"
           len_tok = advance
           unless fits_i64?(len_tok.text)
             raise CompileError.new(Diagnostic.new("E003", "array length #{len_tok.text} does not fit in i64", len_tok.line, len_tok.col))
@@ -190,6 +190,10 @@ module Egg
           len = len_tok.text.to_i
         elsif at?(:ident) && cur.text == "_"
           advance
+        elsif at?(:int) || at?(:ident) || op?("(")
+          # [N]T, [SIZE * 2]T: a length known when compiling (a constant or
+          # a comptime parameter), worked out by the checker.
+          len = parse_expr
         else
           error_here("expected an array length or '_', found #{describe(cur)}")
         end
@@ -210,7 +214,7 @@ module Egg
       end
       if op?("(")
         advance
-        args = parse_comma_list(")") { parse_type }
+        args = parse_comma_list(")") { parse_type_arg }
         return GenericType.new(name, args)
       end
       name
@@ -838,6 +842,27 @@ module Egg
       end
     end
 
+    # An argument of a type function: a type, or a value known when
+    # compiling for a comptime value parameter (Vec(3), Named("id"),
+    # Grid(.wide)); a plain name may be either, which the checker decides.
+    def parse_type_arg
+      if at?(:int) || at?(:string) || kw?("true") || kw?("false") || op?("-") || op?(".") || op?("(") || value_arg_name?
+        parse_expr
+      else
+        parse_type
+      end
+    end
+
+    # A name, or m.NAME, with arithmetic after it: Vec(SIZE * 2) (a plain
+    # name stays a type argument, Vec(SIZE) is decided by the checker).
+    def value_arg_name?
+      return false unless at?(:ident)
+      i = @pos + 1
+      i += 2 if @tokens[i]&.kind == :op && @tokens[i].text == "." && @tokens[i + 1]&.kind == :ident
+      t = @tokens[i]
+      !t.nil? && t.kind == :op && %w[+ - * / % << >> & | ^].include?(t.text)
+    end
+
     # Struct literal syntax needs a capitalised type name (Point{ ... },
     # Pair(i64){ ... }, m.Point{ ... }, @This(){ ... }), so that
     # `if (ok) {` stays a block.
@@ -864,6 +889,8 @@ module Egg
       in Field[obj: Var[name: m], name:] then "#{m}.#{name}"
       in MethodCall[obj: Var[name: m], name:, args:] then GenericType.new("#{m}.#{name}", args.map { |a| type_of_expr(a) })
       in TypeExpr[type:] then type
+      # A value for a comptime value parameter: Vec(3), Named("id").
+      in IntLit | StrLit | BoolLit | EnumLit | Unary | Binary then e
       else error_at(e, "expected a type")
       end
     end

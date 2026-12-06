@@ -1,0 +1,163 @@
+// Comptime value parameters: an integer, a bool, text and an enum, each
+// value its own instance; [N]T, type functions of values (Vec(3)), a
+// comptime if on values, and values from @typeInfo passed on.
+// expect: hi
+// expect: hi
+// expect: one
+// expect: fast
+// expect: safe
+// expect: big
+// expect: small
+// expect: id
+// expect: quiet
+// expect: 3
+// expect: 3
+// expect: Vec(4)
+// expect: 0.5
+// expect: user id
+// expect: Named("user id", i64)
+// expect: x
+// expect: x
+// expect: x
+// expect: x
+// expect: 8
+// expect: 0
+// expect: id
+// expect: 1
+// expect: name
+// expect: 2
+// expect: age
+// expect: 37
+// expect: 7
+// expect: -1
+// expect: 8
+uses io
+
+const Mode = enum { fast, safe }
+const SIZE = 4
+
+fn repeat(comptime n: i64, io: Io, s: str) void {
+    var i: i64 = 0
+    while (i < n) {
+        io.print(s)
+        i = i + 1
+    }
+}
+
+fn label(comptime m: Mode) str {
+    if (m == .fast) {
+        return "fast"
+    } else {
+        return "safe"
+    }
+}
+
+fn big(comptime n: u8) str {
+    if (n > 4) {
+        return "big"
+    }
+    return "small"
+}
+
+fn pick(comptime name: str, comptime loud: bool) str {
+    if (loud) {
+        return name
+    }
+    return "quiet"
+}
+
+fn zeros(comptime n: i64) [n]i64 {
+    const xs: [n]i64 = @splat(0)
+    return xs
+}
+
+fn Vec(comptime N: i64) type {
+    return struct {
+        data: [N]f64
+
+        fn len(self: @This()) i64 {
+            return N
+        }
+    }
+}
+
+fn Named(comptime name: str, comptime T: type) type {
+    return struct {
+        v: T
+
+        fn key(self: @This()) str {
+            return name
+        }
+    }
+}
+
+fn twice(comptime n: i64, io: Io) void {
+    repeat(n * 2, io, "x")
+}
+
+fn main(io: Io) void {
+    repeat(2, io, "hi")
+    repeat(SIZE - 3, io, "one")
+    io.print(label(.fast))
+    io.print(label(Mode.safe))
+    io.print(big(9))
+    io.print(big(1))
+    io.print(pick("id", true))
+    io.print(pick("id", false))
+    const z = zeros(3)
+    io.print(@len(z))
+    const v = Vec(3){ .data = [3]f64{ 1.0, 2.0, 3.0 } }
+    io.print(v.len())
+    io.print(@typeName(Vec(SIZE)))
+    const w: Vec(2) = Vec(2){ .data = @splat(0.5) }
+    io.print(w.data[1])
+    const n = Named("user id", i64){ .v = 7 }
+    io.print(n.key())
+    io.print(@typeName(Named("user id", i64)))
+    twice(2, io)
+    const buf: [SIZE * 2]u8 = @splat(1)
+    io.print(@len(buf))
+    fields(io)
+    io.print(width(Vec(8){ .data = @splat(0.0) }))
+}
+
+// A type function's argument with arithmetic in a written type.
+fn width(v: Vec(SIZE * 2)) i64 {
+    return @len(v.data)
+}
+
+const User = struct {
+    id: i64
+    name: str
+    age: u8
+}
+
+fn get(comptime T: type, comptime name: str, v: T) i64 {
+    if (name == "id") {
+        return @field(v, name)
+    } else {
+        return -1
+    }
+}
+
+fn show(comptime i: i64, comptime name: str, io: Io) void {
+    io.print(i)
+    io.print(name)
+}
+
+fn fields(io: Io) void {
+    const u = User{ .id = 7, .name = "ada", .age = 36 }
+    switch (@typeInfo(User)) {
+        .struct => |info| {
+            inline for (info.fields) |f, i| {
+                show(i, f.name, io)
+                if (f.name == "age") {
+                    io.print(@field(u, f.name) + 1)
+                }
+            }
+            io.print(get(User, "id", u))
+            io.print(get(User, "age", u))
+        }
+        else => {}
+    }
+}
