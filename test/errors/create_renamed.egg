@@ -1,0 +1,7 @@
+// error: E122 @6
+// a.create was renamed a.leak: the error says so.
+uses alloc
+
+fn main(a: Allocator) void {
+    _ = a.create(5)
+}
