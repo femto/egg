@@ -149,9 +149,9 @@ fn main(io: Io, a: Allocator) void {
     io.print(deref_or(&n), " ", deref_or(null))
     io.print(deref2(&n))
     io.print(kind(MaybeInt), " ", kind(*i64), " ", kind(i64))
-    var p = a.create(@as(i64, 5))
+    var p = a.leak(@as(i64, 5))
     const first_add = add(&p.*, reset(&p))
-    p = a.create(@as(i64, 6))
+    p = a.leak(@as(i64, 6))
     io.print(first_add, " ", add(&p.*, reset(&p)))
 
     // A fill value is wrapped into the element type, as in a declaration.

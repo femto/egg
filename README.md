@@ -509,7 +509,7 @@ From v2:
 - Floats `f32`, `f64` (IEEE 754: `1.0 / 0.0` is `inf`, no panic);
   `@as` to an integer panics if it does not fit; printed as the shortest
   decimal that reads back the same
-- Raw pointers `*T`, `null`, `a.create(v)`; holding, passing and
+- Raw pointers `*T`, `null`, `a.leak(v)` (a copy of v that is never freed); holding, passing and
   comparing them is safe, but pointer operations (taking an address with
   `&x` outside an `inout` argument, `p.*`, `@ptrAdd`, `@ptrCast`, ...) need
   `allow unsafe` in the file, which does not spread to importers; `p.*` on

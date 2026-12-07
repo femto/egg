@@ -34,7 +34,7 @@ const Point = struct {
 }
 
 fn push(a: Allocator, head: *Node, v: i64) *Node {
-    return a.create(Node{ .value = v, .next = head })
+    return a.leak(Node{ .value = v, .next = head })
 }
 
 fn sum(list: *Node) i64 {
@@ -80,7 +80,7 @@ fn main(io: Io, a: Allocator) void {
     io.print(back.* + arr[1])
     list.*.next.*.value = 100
     io.print(sum(list))
-    const p = a.create(Point{ .x = 1, .y = 2 })
+    const p = a.leak(Point{ .x = 1, .y = 2 })
     p.*.move(10)
     io.print(p.*.sum())
     io.print(null == p)

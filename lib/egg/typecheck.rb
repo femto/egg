@@ -166,12 +166,11 @@ module Egg
                 "remove_file" => [["text"], "!void"], "remove_dir" => [["text"], "!void"], "rename" => [%w[text text], "!void"],
                 "make_dir" => [["text"], "!void"], "open_dir" => [["text"], "!DirReader"], "stat" => [["text"], "!Stat"],
                 "real_path" => [%w[Allocator text], "!Buf(u8)"] },
-      "Allocator" => { "concat" => [%w[text text], "Buf(u8)"], "leak" => [["text"], "str"], "int_str" => [["integer"], "Buf(u8)"],
+      "Allocator" => { "concat" => [%w[text text], "Buf(u8)"], "leak" => [["text_or_value"], "str"], "int_str" => [["integer"], "Buf(u8)"],
                        "float_str" => [["float"], "Buf(u8)"],
                        "append_str" => [%w[inout_buffer text], "void"], "append_int" => [%w[inout_buffer integer], "void"],
                        "append_float" => [%w[inout_buffer float], "void"],
                        "cstr" => [["str"], "*u8"], "str_from_c" => [["cstring"], "Buf(u8)"],
-                       "create" => [["value"], "pointer to the value"],
                        "alloc" => [%w[i64 element], "Buf(T)"], "free" => [["buffer"], "void"],
                        "resize" => [%w[inout_buffer i64 element], "void"],
                        "push" => [%w[inout_buffer element], "void"], "pop" => [["inout_buffer"], "?T"] }
@@ -4061,7 +4060,10 @@ module Egg
     # io.print(x), a.concat(s, t): a direct use of a capability.
     def check_cap_method(e, obj, t, name, args, line, col, expected = nil)
       m = CAP_METHODS[t][name]
-      if m.nil?
+      if m.nil? && t == "Allocator" && name == "create"
+        err("E122", "a.create is now a.leak: a.leak(v) keeps a copy of v for the whole program and returns a *T", line, col)
+        return check_all_error(args)
+      elsif m.nil?
         err("E122", "#{t} has no method '#{name}' (methods: #{CAP_METHODS[t].keys.join(', ')})", line, col)
         return check_all_error(args)
       end
@@ -4107,6 +4109,7 @@ module Egg
       # the type the context expects (`var b: Buf(u8) = a.alloc(4, 0)`).
       want = value_target(expected)
       elem = owned?(want) ? @types[want].elem : nil
+      leak_value = false
       params.each_with_index do |pt, i|
         a = args[i]
         if pt == "element"
@@ -4196,18 +4199,24 @@ module Egg
           # A literal here is an f64: a.float_str(10).
           at = check_expr(a, "f64")
           err("E103", "'#{name}' needs a float, found #{at}", a.line, a.col) unless at == "error" || float?(at)
-        elsif pt == "value"
-          # a.create(v): a copy of v in the arena; returns *T
-          at = check_expr(a)
+        elsif pt == "text_or_value"
+          # a.leak(s) keeps text, a.leak(v) a copy of any other value, for
+          # the whole program: a str for text, a *T otherwise.
+          at = slice_expr?(a) ? check_slice_arg(a, nil) : check_expr(a)
           return "error" if at == "error"
+          if text?(at)
+            check_borrowed(a, at)
+            next
+          end
           return value_type_error(at, "an allocated value", a.line, a.col) unless storable?(at)
           return owned_place_error(at, "a pointer's target", a.line, a.col) if owned_or_err?(at)
           ret = ptr_type(at)
+          leak_value = true
         else
           expect_type(pt, check_expr(a, pt), a)
         end
       end
-      e.info[:cap_method] = "#{t}.#{name}"
+      e.info[:cap_method] = leak_value ? "Allocator.leak_value" : "#{t}.#{name}"
       ret
     end
 
