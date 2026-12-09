@@ -2381,6 +2381,7 @@ Builtins for pointers, which need `allow unsafe` (section 18):
 | `@strPtr(t)` | a `*u8` to the bytes of the text t, a `str`, `[]u8` or `Buf(u8)` (not 0-terminated; do not write through it) |
 | `@bufPtr(b)` | a `*T` to the elements of the buffer `b: Buf(T)`, which may be written up to `@len(b)` |
 | `@sliceFromPtr(p, n)` | the `n: i64` elements at `p: *T` as a `[]T`: an argument or a local slice only (E116); a negative n panics |
+| `@errno()` | the C library's `errno` on this thread, as an `i32`: why the last C call that failed did (section 20) |
 
 ```egg
 // expect: 7
@@ -3770,6 +3771,27 @@ fn main(io: Io, a: Allocator) void {
     const up = a.str_from_c(p)
     defer a.free(up)
     io.print(up)
+}
+```
+
+Most C functions say they failed by what they return (-1, `NULL`) and
+why in `errno`, which `@errno()` reads, as an `i32`: `ENOENT` (2) for a
+path that is not there, and so on, the numbers being the system's. Read
+it right after the call that failed: any later C call, eggc's own
+included, may change it, and a call that succeeds need not clear it. It
+is per thread, as `errno` is.
+
+```egg
+// expect: -1 2
+uses io, alloc
+allow unsafe
+
+extern fn chdir(path: *u8) i32
+
+fn main(io: Io, a: Allocator) void {
+    const r = chdir(a.cstr("/no/such/directory"))
+    const e = @errno()
+    io.print(r, " ", e)
 }
 ```
 

@@ -28,7 +28,8 @@ module Egg
 
     # Builtins whose values differ from one run to the next.
     OUTSIDE = { "clockNow" => "reads the clock", "clockMonotonic" => "reads the clock",
-                "randomFill" => "reads random bytes", "intFromPtr" => "reads an address (@intFromPtr)" }.freeze
+                "randomFill" => "reads random bytes", "intFromPtr" => "reads an address (@intFromPtr)",
+                "errno" => "reads errno (@errno)" }.freeze
 
     def initialize(program, checker)
       @program = program

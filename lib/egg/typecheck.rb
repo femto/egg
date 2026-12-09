@@ -191,7 +191,7 @@ module Egg
                       "bufPtr" => 1, "sliceFromPtr" => 2, "parseF64" => 1, "secureZero" => 1,
                       "mulWide" => 2, "hashSeed" => 0, "hash" => 2, "eql" => 2, "keyBytes" => 2, "checkKey" => 1,
                       "floatBits" => 1, "hasDecl" => 2, "hasField" => 2, "typeInfo" => 1, "field" => 2, "clockNow" => 0, "clockMonotonic" => 0, "randomFill" => 1,
-                      "comptimeAllocator" => 0 }.freeze
+                      "comptimeAllocator" => 0, "errno" => 0 }.freeze
     # Builtins only the standard library may call: std/text's parse_float
     # is @parseF64, which the C library's strtod rounds; std/map hashes a
     # key with @hash under a seed of its own from @hashSeed; std/time's now
@@ -201,7 +201,8 @@ module Egg
     # std's own tests).
     STD_BUILTINS = %w[parseF64 hashSeed hash eql keyBytes checkKey clockNow clockMonotonic randomFill].freeze
     # Builtins that need `allow unsafe`.
-    UNSAFE_BUILTINS = %w[ptrAdd ptrCast intFromPtr ptrFromInt strPtr bufPtr sliceFromPtr].freeze
+    # @errno reads why a C call failed, so it goes with them.
+    UNSAFE_BUILTINS = %w[ptrAdd ptrCast intFromPtr ptrFromInt strPtr bufPtr sliceFromPtr errno].freeze
     BUILTINS = BUILTIN_ARITY.keys.freeze
 
     # Names an extern fn may not take: C keywords, and the functions of the
@@ -6526,6 +6527,9 @@ module Egg
       when "clockNow", "clockMonotonic"
         # Nanoseconds: since 1970-01-01 UTC, or since an unspecified start.
         "i64"
+      when "errno"
+        # @errno(): the C library's errno on this thread.
+        "i32"
       when "randomFill"
         check_random_fill(a)
       when "hash"

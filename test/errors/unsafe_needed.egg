@@ -1,8 +1,9 @@
-// error: E131 @10
-// error: E121 @11
-// error: E131 @13
+// error: E131 @11
+// error: E121 @12
+// error: E131 @14
+// error: E131 @15
 // Pointers can be made (a.leak) and held anywhere, but using them needs
-// `allow unsafe`.
+// `allow unsafe`, as reading errno (@errno) does.
 uses io, alloc
 
 fn main(io: Io, a: Allocator) void {
@@ -11,4 +12,5 @@ fn main(io: Io, a: Allocator) void {
     const q: **i64 = &p
     io.print(p == null)
     io.print(@intFromPtr(p))
+    io.print(@errno())
 }

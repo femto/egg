@@ -133,7 +133,7 @@ module Egg
     # Runtime helpers, emitted only when the program uses them
     # (pay only for what you use; also keeps -Wunused-function quiet).
     # Order matters: egg_panic must come first.
-    HELPER_ORDER = %w[egg_panic egg_panic_str egg_stdin_prepare egg_args_state egg_args_len egg_args_get egg_clock_now egg_clock_monotonic egg_random_fill egg_secure_zero egg_mul_wide egg_add egg_sub egg_mul egg_div egg_mod egg_neg egg_index egg_slice_check egg_soa_col
+    HELPER_ORDER = %w[egg_panic egg_panic_str egg_stdin_prepare egg_args_state egg_args_len egg_args_get egg_clock_now egg_clock_monotonic egg_errno egg_random_fill egg_secure_zero egg_mul_wide egg_add egg_sub egg_mul egg_div egg_mod egg_neg egg_index egg_slice_check egg_soa_col
                       egg_str_eq egg_str_cmp egg_print_i64 egg_print_bool egg_print_str egg_print_cstr
                       egg_null_deref egg_print_u64 egg_alloc egg_len_add egg_concat
                       egg_fmt_float egg_print_float egg_cstr egg_kbuf egg_buf_resize egg_args_env
@@ -260,6 +260,14 @@ module Egg
         }
       C
       # Nanoseconds from an unspecified start, never going back.
+      # errno is a macro (glibc's (*__errno_location()), macOS's
+      # (*__error())): read here, where <errno.h> defines it.
+      "egg_errno" => <<~C,
+        #include <errno.h>
+        static int32_t egg_errno(void) {
+            return (int32_t)errno;
+        }
+      C
       "egg_clock_monotonic" => <<~C,
         #ifdef _WIN32
         #ifndef WIN32_LEAN_AND_MEAN
@@ -3763,7 +3771,7 @@ module Egg
                     "egg_udp_send" => %w[egg_net_base egg_net_last],
                     "egg_args_len" => ["egg_args_state"], "egg_args_get" => ["egg_args_state"], "egg_args_env" => ["egg_buf_resize"] }.freeze
     # Helpers that never panic, so need no egg_panic.
-    NO_PANIC = %w[egg_panic_str egg_secure_zero egg_mul_wide egg_str_eq egg_str_cmp egg_fmt_float egg_args_state egg_args_len egg_stdin_prepare egg_clock_now egg_clock_monotonic
+    NO_PANIC = %w[egg_panic_str egg_secure_zero egg_mul_wide egg_str_eq egg_str_cmp egg_fmt_float egg_args_state egg_args_len egg_stdin_prepare egg_clock_now egg_clock_monotonic egg_errno
                   egg_net_base egg_net_last egg_net_close egg_net_prep egg_net_recv egg_sockaddr_port egg_net_port
                   egg_atomic_base egg_atomic_fetch_add egg_atomic_load egg_atomic_swap egg_atomic_cas egg_ref_retain egg_ref_release egg_thread_base egg_thread_join egg_thread_detach egg_chan egg_chan_free egg_chan_sender egg_chan_receiver egg_chan_queue egg_chan_line egg_chan_get egg_chan_line_close
                   egg_chan_tx_close
@@ -7001,6 +7009,7 @@ module Egg
         "egg_error_strs[#{expr(a)}]"
       when "clockNow" then "#{helper('egg_clock_now')}()"
       when "clockMonotonic" then "#{helper('egg_clock_monotonic')}()"
+      when "errno" then "#{helper('egg_errno')}()"
       when "randomFill"
         # A writable view: its pointer is const only in the type.
         s = hoist(slice_expr(a.expr), a.ty)
