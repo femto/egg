@@ -1,0 +1,15 @@
+// error: E160 @11
+// errno differs from one run to the next: not a comptime value.
+uses io
+
+allow unsafe
+
+fn last_error() i32 {
+    return @errno()
+}
+
+const E = comptime last_error()
+
+fn main(io: Io) void {
+    io.print(E)
+}
