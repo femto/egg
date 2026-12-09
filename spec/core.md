@@ -2381,7 +2381,9 @@ Builtins for pointers, which need `allow unsafe` (section 18):
 | `@strPtr(t)` | a `*u8` to the bytes of the text t, a `str`, `[]u8` or `Buf(u8)` (not 0-terminated; do not write through it) |
 | `@bufPtr(b)` | a `*T` to the elements of the buffer `b: Buf(T)`, which may be written up to `@len(b)` |
 | `@sliceFromPtr(p, n)` | the `n: i64` elements at `p: *T` as a `[]T`: an argument or a local slice only (E116); a negative n panics |
-| `@errno()` | the C library's `errno` on this thread, as an `i32`: why the last C call that failed did (section 20) |
+
+`@errno()`, the C library's `errno` on this thread as an `i32` (why the
+last C call that failed did, section 20), needs `allow unsafe` too.
 
 ```egg
 // expect: 7
@@ -3427,6 +3429,7 @@ in the file (anything else after `allow` is E131). Then:
 | `p.*` | the `T` that p points to; also a place: `p.* = v`, `p.*.x = v` |
 | `@ptrAdd`, `@ptrCast`, `@intFromPtr`, `@ptrFromInt`, `@strPtr`, `@bufPtr`, `@sliceFromPtr` | section 15 |
 | `extern fn` | section 20 |
+| `@errno()` | why the last C call that failed did (`errno`), section 20 |
 
 Without `allow unsafe` these are E131 (and `&x` outside an inout argument
 stays E121; a borrow is allowed everywhere). The compiler cannot check what pointers point to: a pointer
